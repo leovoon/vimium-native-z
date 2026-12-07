@@ -1,0 +1,9 @@
+.build
+.DS_Store
+VimiumNative.app/Contents/MacOS/*
+!VimiumNative.app/Contents/MacOS/.gitkeep
+Makefile
+
+# Zig build output
+.zig-cache/
+zig-out/
