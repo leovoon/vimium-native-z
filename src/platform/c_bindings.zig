@@ -408,6 +408,9 @@ pub extern "c" fn CTFontGetBoundingRectsForGlyphs(
 
 // --- ApplicationServices / Accessibility ---
 pub extern "c" fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) bool;
+// Implemented in objc_shim.c; see the comment there for why the prompt path
+// cannot go through the Zig C ABI.
+pub extern "c" fn vn_ax_is_process_trusted(prompt: bool) bool;
 pub extern "c" fn AXUIElementCreateSystemWide() AXUIElementRef;
 pub extern "c" fn AXUIElementCreateApplication(pid: pid_t) AXUIElementRef;
 pub extern "c" fn AXUIElementCopyAttributeValue(

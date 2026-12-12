@@ -1,6 +1,5 @@
 const std = @import("std");
 const c = @import("c_imports.zig").c;
-const objc = @import("objc.zig");
 
 // Missing-permission checks. `.defaultTap` event taps need Accessibility,
 // receiving key events from other apps needs Input Monitoring.
@@ -17,14 +16,9 @@ pub const MissingPermissions = struct {
 pub fn checkMissingPermissions(options: struct { prompt: bool = false }) MissingPermissions {
     var missing = MissingPermissions{};
 
-    var ax_options: c.CFDictionaryRef = null;
-    if (options.prompt) {
-        const key = objc.cfStringCreate("AXTrustedCheckOptionPrompt");
-        defer objc.release(key);
-        ax_options = makeBooleanDictionary(key, c.kCFBooleanTrue);
-        defer objc.release(ax_options);
-    }
-    if (!c.AXIsProcessTrustedWithOptions(ax_options)) {
+    // The prompt path is implemented in objc_shim.c: going through the Zig C
+    // ABI crashes inside HIServices on macOS 27.
+    if (!c.vn_ax_is_process_trusted(options.prompt)) {
         missing.accessibility = true;
     }
 
@@ -36,15 +30,4 @@ pub fn checkMissingPermissions(options: struct { prompt: bool = false }) Missing
     }
 
     return missing;
-}
-
-fn makeBooleanDictionary(key: c.CFStringRef, value: c.CFBooleanRef) c.CFDictionaryRef {
-    const dict = c.CFDictionaryCreateMutable(
-        null,
-        1,
-        &c.kCFTypeDictionaryKeyCallBacks,
-        &c.kCFTypeDictionaryValueCallBacks,
-    );
-    c.CFDictionarySetValue(dict, key, value);
-    return dict;
 }

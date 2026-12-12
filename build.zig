@@ -51,6 +51,23 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the vimium-native app");
     run_step.dependOn(&run_cmd.step);
 
+    // macOS application bundle: wraps the same executable in a `.app` so it can
+    // be launched from Finder, Spotlight, Dock, or `open` and gets its own TCC
+    // identity for Accessibility / Input Monitoring.
+    const app_cmd = b.addSystemCommand(&.{"sh"});
+    app_cmd.addFileArg(b.path("scripts/make_app.sh"));
+    app_cmd.addArtifactArg(exe);
+    app_cmd.setCwd(b.path("."));
+    app_cmd.has_side_effects = true;
+    const app_step = b.step("app", "Build the macOS application bundle in zig-out");
+    app_step.dependOn(&app_cmd.step);
+
+    const run_app_cmd = b.addSystemCommand(&.{ "open", "zig-out/Vimium Native.app" });
+    run_app_cmd.setCwd(b.path("."));
+    run_app_cmd.step.dependOn(app_step);
+    const run_app_step = b.step("run-app", "Build and open the macOS application");
+    run_app_step.dependOn(&run_app_cmd.step);
+
     // Unit tests: pure Zig executable built from tests/unit_tests.zig, no
     // AppKit/Cocoa linking required. Zig 0.17's `addTest` runner only runs
     // `test` blocks (of which we have none), so the harness is a plain

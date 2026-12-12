@@ -221,7 +221,7 @@ fn printPermissionHint(missing: permissions.MissingPermissions, reason: ?[]const
         system_io.printStderr("Missing permissions: {s}. Can't work with that.\n\n", .{list});
     }
     system_io.printStderr(
-        "You must allow {s} permission to the 'runner' aka your terminal client.\n",
+        "Grant {s} permission to 'Vimium Native' in System Settings (or to your terminal client when running from a shell), then restart it.\n",
         .{list},
     );
 }

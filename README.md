@@ -230,6 +230,23 @@ zig build -Doptimize=ReleaseFast
 zig build package-release # ReleaseFast + strip + tarball
 ```
 
+### macOS application
+
+`zig build app` wraps the binary in a menu-bar agent bundle at
+`zig-out/Vimium Native.app`, complete with an icon and an ad-hoc signature:
+
+```sh
+zig build app -Doptimize=ReleaseFast
+open "zig-out/Vimium Native.app"
+```
+
+`zig build run-app` builds and opens it in one step. Launching the bundle
+gives the app its own identity in System Settings, so grant **Accessibility**
+and **Input Monitoring** to *Vimium Native* itself rather than to your
+terminal. Drag the bundle to `/Applications` (or `~/Applications`) to keep it
+around; the menu-bar item has *Edit config* and *Quit*. Rebuilding the bundle
+changes its ad-hoc signature, so macOS may ask for the permissions again.
+
 ## Diagnostics
 
 Set `VIMIUM_DIAG=1` for event-tap tracing, then drive the app from another

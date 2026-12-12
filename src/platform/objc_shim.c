@@ -4,6 +4,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <ApplicationServices/ApplicationServices.h>
 
 typedef id (*msg0_t)(id, SEL);
 typedef id (*msg1_id_t)(id, SEL, id);
@@ -68,3 +69,20 @@ CGRect rmsg0(id self, SEL sel) { return ((rmsg0_t)objc_msgSend)(self, sel); }
 long long lmsg0(id self, SEL sel) { return ((lmsg0_t)objc_msgSend)(self, sel); }
 long long lmsg1_i64(id self, SEL sel, long long a) { return ((lmsg1_i64_t)objc_msgSend)(self, sel, a); }
 unsigned long long umsg0(id self, SEL sel) { return ((umsg0_t)objc_msgSend)(self, sel); }
+
+// Accessibility trust check with an optional system prompt. Building the
+// options dictionary in Zig and calling AXIsProcessTrustedWithOptions through
+// the Zig C ABI crashes inside HIServices on macOS 27, while the same call from
+// C works; keep this call in C so the prompt path has the exact C ABI.
+bool vn_ax_is_process_trusted(bool prompt) {
+    if (!prompt) {
+        return AXIsProcessTrustedWithOptions(NULL);
+    }
+    CFStringRef key = CFStringCreateWithBytes(NULL, (const UInt8 *)"AXTrustedCheckOptionPrompt", 26, kCFStringEncodingUTF8, false);
+    CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(dict, key, kCFBooleanTrue);
+    Boolean trusted = AXIsProcessTrustedWithOptions(dict);
+    CFRelease(dict);
+    CFRelease(key);
+    return trusted;
+}

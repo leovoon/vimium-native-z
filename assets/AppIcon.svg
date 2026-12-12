@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c2c33"/>
+      <stop offset="1" stop-color="#131316"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#efdd8e"/>
+      <stop offset="1" stop-color="#e6d278"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS icon grid: 824x824 content in a 1024 canvas -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+
+  <!-- faint grid hinting at grid mode -->
+  <g stroke="#ffffff" stroke-opacity="0.05" stroke-width="2">
+    <path d="M 240 240 H 784 M 240 352 H 784 M 240 464 H 784 M 240 576 H 784 M 240 688 H 784"/>
+    <path d="M 240 240 V 784 M 352 240 V 784 M 464 240 V 784 M 576 240 V 784 M 688 240 V 784"/>
+  </g>
+
+  <!-- hint label with its pointer triangle -->
+  <path d="M 402 596 H 470 L 436 666 Z" fill="url(#chip)"/>
+  <rect x="292" y="318" width="440" height="292" rx="64" fill="url(#chip)"/>
+  <text x="512" y="534" text-anchor="middle" font-family="Menlo, SF Mono, monospace" font-size="196" font-weight="700" letter-spacing="8" fill="#161618">jk</text>
+</svg>
