@@ -23,19 +23,34 @@ pub const OverlayCanvas = struct {
     font_name_len: u8 = 0,
 
     pub fn init(target: *OverlayCanvas, allocator: std.mem.Allocator) !void {
+        _ = allocator;
         target.* = .{};
-        target.pixels = try allocator.alloc(u8, 0);
+        // No pixel storage yet: resizeIfNeeded maps it from the page allocator
+        // on demand. Only the reusable color space is created here.
+        target.pixels = &.{};
         target.color_space = c.CGColorSpaceCreateDeviceRGB();
         if (target.color_space == null) {
             return error.ColorSpaceFailed;
         }
     }
 
-    pub fn deinit(target: *OverlayCanvas, allocator: std.mem.Allocator) void {
+    // Drops the bitmap context and its pixel mapping. Freeing page-backed
+    // memory unmaps it, so the pixels go back to the OS. The color space and
+    // font stay cached for reuse by the next resize.
+    pub fn releaseBuffer(target: *OverlayCanvas) void {
         if (target.context != null) {
             c.CGContextRelease(target.context);
             target.context = null;
         }
+        std.heap.page_allocator.free(target.pixels);
+        target.pixels = &.{};
+        target.width_pixels = 0;
+        target.height_pixels = 0;
+    }
+
+    pub fn deinit(target: *OverlayCanvas, allocator: std.mem.Allocator) void {
+        _ = allocator;
+        target.releaseBuffer();
         if (target.color_space != null) {
             c.CGColorSpaceRelease(target.color_space);
             target.color_space = null;
@@ -44,8 +59,6 @@ pub const OverlayCanvas = struct {
             c.CFRelease(target.font);
             target.font = null;
         }
-        allocator.free(target.pixels);
-        target.pixels = &.{};
     }
 
     pub fn resizeIfNeeded(
@@ -71,9 +84,13 @@ pub const OverlayCanvas = struct {
         target.width_pixels = new_width_pixels;
         target.height_pixels = new_height_pixels;
 
-        const byte_count: usize = @as(usize, new_width_pixels) * new_height_pixels * 4;
+        _ = allocator;
+        const raw_byte_count: usize = @as(usize, new_width_pixels) * new_height_pixels * 4;
+        // Keep the slice a whole number of pages so it matches the mapping the
+        // page allocator creates (and later unmaps).
+        const byte_count = std.mem.alignForward(usize, raw_byte_count, std.heap.pageSize());
         if (target.pixels.len != byte_count) {
-            const new_pixels = allocator.realloc(target.pixels, byte_count) catch return error.OutOfMemory;
+            const new_pixels = std.heap.page_allocator.realloc(target.pixels, byte_count) catch return error.OutOfMemory;
             target.pixels = new_pixels;
         }
         if (target.context != null) {
