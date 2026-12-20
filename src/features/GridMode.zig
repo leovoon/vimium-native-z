@@ -72,6 +72,12 @@ pub const GridMode = struct {
     smooth_scroller: SmoothScroller = .{},
     needs_grid_redraw: bool = false,
     needs_mouse_redraw: bool = false,
+    // Vector renderers keep the overlay at zero pixel-buffer bytes; the
+    // canvases below are fallbacks for extreme custom grids only.
+    grid_scene: render.grid_layers.GridLayerScene = .{},
+    grid_layers_attached: bool = false,
+    mouse_scene: render.mouse_layers.MouseLayerScene = .{},
+    mouse_layers_attached: bool = false,
     scroll_timer: c.CFRunLoopTimerRef = null,
 
     pub fn init(target: *GridMode, deps: GridModeDeps) void {
@@ -95,22 +101,29 @@ pub const GridMode = struct {
     pub fn startGrid(self: *GridMode) void {
         const pool = objc.autoreleasePoolPush();
         defer objc.autoreleasePoolPop(pool);
+        self.detachMouseLayers();
+        self.detachGridLayers();
         self.sub_mode = .grid_select;
         self.search_query.clear();
         self.needs_grid_redraw = true;
         self.deps.input_source.selectAbcLayout(self.deps.config.abcLayoutSlice());
+        // Grid and mouse can share one overlay window; hiding it after
+        // showing the grid would tear the grid layers down again.
+        if (self.deps.mouse_window != self.deps.grid_window) {
+            self.deps.mouse_window.hide();
+        }
         // Draw before ordering the window front so the first visible frame is
         // already correct (no stale flash).
         if (self.needs_grid_redraw) {
             self.drawGrid();
         }
         self.deps.grid_window.show();
-        self.deps.mouse_window.hide();
     }
 
     pub fn startScroll(self: *GridMode, center: geometry.AXPoint) void {
         const pool = objc.autoreleasePoolPush();
         defer objc.autoreleasePoolPop(pool);
+        self.detachGridLayers();
         self.sub_mode = .mouse_control;
         self.count_digits.clear();
         self.cursor_position = center;
@@ -134,6 +147,8 @@ pub const GridMode = struct {
         self.smooth_scroller.stop();
         self.deps.grid_window.hide();
         self.deps.mouse_window.hide();
+        self.detachGridLayers();
+        self.detachMouseLayers();
         self.sub_mode = .inactive;
         self.needs_grid_redraw = false;
         self.needs_mouse_redraw = false;
@@ -333,6 +348,7 @@ pub const GridMode = struct {
             self.cursor_position = .{ .x = x, .y = y };
             self.moveMouseTo(self.cursor_position, false);
             self.deps.grid_window.hide();
+            self.detachGridLayers();
             self.drawMouse();
             self.deps.mouse_window.show();
         }
@@ -462,12 +478,64 @@ pub const GridMode = struct {
         self.onSmoothScrollTick(system_io.nowNs());
     }
 
+    fn detachGridLayers(self: *GridMode) void {
+        self.grid_layers_attached = false;
+        self.grid_scene.detach();
+    }
+
+    fn detachMouseLayers(self: *GridMode) void {
+        self.mouse_layers_attached = false;
+        self.mouse_scene.detach();
+    }
+
     pub fn drawGrid(self: *GridMode) void {
         if (!self.needs_grid_redraw) {
             return;
         }
         self.needs_grid_redraw = false;
+        const total_cells = self.deps.config.grid.rows * self.deps.config.grid.cols;
+        if (total_cells <= 2500) {
+            if (!self.grid_layers_attached) {
+                self.grid_scene.attach(
+                    self.deps.grid_window.rootLayer(),
+                    .{
+                        .rows = self.deps.config.grid.rows,
+                        .cols = self.deps.config.grid.cols,
+                        .alphabet = self.deps.config.hintCharsSlice(),
+                        .font_size_pt = self.deps.config.grid.font_size_points,
+                        .font_family = self.deps.config.fontFamilySlice(),
+                        .letter_spacing_pt = self.deps.config.letter_spacing_points,
+                        .background = self.deps.config.hint_background_color,
+                        .foreground = self.deps.config.hint_foreground_color,
+                        .canvas_width_pt = self.deps.canvas_width_pt,
+                        .canvas_height_pt = self.deps.canvas_height_pt,
+                        .backing_scale = self.deps.grid_window.backing_scale,
+                    },
+                ) catch {
+                    // Fall through to the raster path.
+                    self.rasterGrid();
+                    return;
+                };
+                self.grid_layers_attached = true;
+            } else {
+                self.grid_scene.filter(
+                    self.deps.config.hintCharsSlice(),
+                    self.search_query.constSlice(),
+                );
+            }
+            return;
+        }
+        self.rasterGrid();
+    }
+
+    fn rasterGrid(self: *GridMode) void {
         const canvas = self.deps.grid_canvas;
+        canvas.resizeIfNeeded(
+            std.heap.page_allocator,
+            self.deps.canvas_width_pt,
+            self.deps.canvas_height_pt,
+            self.deps.grid_window.backing_scale,
+        ) catch return;
         canvas.clear();
         render.grid_renderer.renderGrid(canvas, .{
             .rows = self.deps.config.grid.rows,
@@ -492,7 +560,51 @@ pub const GridMode = struct {
             return;
         }
         self.needs_mouse_redraw = false;
+        const focused_canvas: ?geometry.CanvasRect = if (self.focused_rect) |rect|
+            geometry.axRectToCanvasRect(rect, self.deps.window_frame_ax)
+        else
+            null;
+        const cursor_canvas = geometry.axPointToCanvasPoint(
+            self.cursor_position,
+            self.deps.window_frame_ax,
+        );
+        if (!self.mouse_layers_attached) {
+            self.mouse_scene.attach(self.deps.mouse_window.rootLayer(), .{
+                .cursor_position_canvas = cursor_canvas,
+                .dragging = self.is_dragging,
+                .color_normal = self.deps.config.mouse.color_normal,
+                .color_visual = self.deps.config.mouse.color_visual,
+                .outline_color = self.deps.config.mouse.outline_color,
+                .outline_width_pt = self.deps.config.mouse.outline_width_points,
+                .cursor_size_pt = self.deps.config.mouse.cursor_size_points,
+                .focused_rect_canvas = focused_canvas,
+                .canvas_width_pt = self.deps.canvas_width_pt,
+                .canvas_height_pt = self.deps.canvas_height_pt,
+            });
+            if (!self.mouse_scene.attached) {
+                self.rasterMouse();
+                return;
+            }
+            self.mouse_layers_attached = true;
+            return;
+        }
+        self.mouse_scene.update(
+            cursor_canvas,
+            self.is_dragging,
+            focused_canvas,
+            self.deps.canvas_width_pt,
+            self.deps.canvas_height_pt,
+        );
+    }
+
+    fn rasterMouse(self: *GridMode) void {
         const canvas = self.deps.mouse_canvas;
+        canvas.resizeIfNeeded(
+            std.heap.page_allocator,
+            self.deps.canvas_width_pt,
+            self.deps.canvas_height_pt,
+            self.deps.mouse_window.backing_scale,
+        ) catch return;
         canvas.clear();
         const focused_canvas: ?geometry.CanvasRect = if (self.focused_rect) |rect|
             geometry.axRectToCanvasRect(rect, self.deps.window_frame_ax)
