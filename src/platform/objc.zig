@@ -10,6 +10,7 @@ pub const Id = c.ObjCId;
 pub const Class = c.ObjCClass;
 pub const Sel = c.ObjCSel;
 pub const Rect = c.CGRect;
+pub const Point = c.CGPoint;
 
 // Typed wrappers implemented by `objc_shim.c`, where the C compiler emits
 // correct arm64 `objc_msgSend` calls for each exact prototype.
@@ -40,6 +41,9 @@ extern "c" fn vmsg1_bool(self: Id, selector: Sel, a: bool) void;
 extern "c" fn vmsg1_i64(self: Id, selector: Sel, a: i64) void;
 extern "c" fn vmsg1_usize(self: Id, selector: Sel, a: usize) void;
 extern "c" fn vmsg1_f64(self: Id, selector: Sel, a: f64) void;
+extern "c" fn vmsg1_f32(self: Id, selector: Sel, a: f32) void;
+extern "c" fn vmsg1_rect(self: Id, selector: Sel, r: Rect) void;
+extern "c" fn vmsg1_point(self: Id, selector: Sel, p: Point) void;
 extern "c" fn vmsg2_rect_bool(self: Id, selector: Sel, r: Rect, a: bool) void;
 extern "c" fn vmsg2_id_id(self: Id, selector: Sel, a: Id, b: Id) void;
 
@@ -157,6 +161,15 @@ pub fn sendVoid1Usize(self: Id, selector: Sel, a: usize) void {
 pub fn sendVoid1F64(self: Id, selector: Sel, a: f64) void {
     vmsg1_f64(self, selector, a);
 }
+pub fn sendVoid1F32(self: Id, selector: Sel, a: f32) void {
+    vmsg1_f32(self, selector, a);
+}
+pub fn sendVoid1Rect(self: Id, selector: Sel, r: Rect) void {
+    vmsg1_rect(self, selector, r);
+}
+pub fn sendVoid1Point(self: Id, selector: Sel, p: Point) void {
+    vmsg1_point(self, selector, p);
+}
 pub fn sendVoid2RectBool(self: Id, selector: Sel, r: Rect, a: bool) void {
     vmsg2_rect_bool(self, selector, r, a);
 }
@@ -235,4 +248,21 @@ pub fn release(cf: c.CFTypeRef) void {
     if (cf != null) {
         c.CFRelease(cf);
     }
+}
+
+// Device RGB is process-wide and immutable, so create it once and keep it for
+// the lifetime of the process instead of per color.
+var device_rgb_color_space: c.CGColorSpaceRef = null;
+
+fn cgColorSpace() c.CGColorSpaceRef {
+    if (device_rgb_color_space == null) {
+        device_rgb_color_space = c.CGColorSpaceCreateDeviceRGB();
+    }
+    return device_rgb_color_space;
+}
+
+pub fn createCGColor(rgba: @import("../core/color.zig").RGBA8Color) c.CGColorRef {
+    const space = cgColorSpace() orelse return null;
+    const components = rgba.toFloatComponents();
+    return c.CGColorCreate(space, &components[0]);
 }

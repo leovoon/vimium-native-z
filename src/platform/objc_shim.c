@@ -26,6 +26,9 @@ typedef void (*vmsg1_bool_t)(id, SEL, bool);
 typedef void (*vmsg1_i64_t)(id, SEL, long long);
 typedef void (*vmsg1_usize_t)(id, SEL, unsigned long);
 typedef void (*vmsg1_f64_t)(id, SEL, double);
+typedef void (*vmsg1_f32_t)(id, SEL, float);
+typedef void (*vmsg1_rect_t)(id, SEL, CGRect);
+typedef void (*vmsg1_point_t)(id, SEL, CGPoint);
 typedef void (*vmsg2_rect_bool_t)(id, SEL, CGRect, bool);
 typedef void (*vmsg2_id_id_t)(id, SEL, id, id);
 
@@ -59,6 +62,9 @@ void vmsg1_bool(id self, SEL sel, bool a) { ((vmsg1_bool_t)objc_msgSend)(self, s
 void vmsg1_i64(id self, SEL sel, long long a) { ((vmsg1_i64_t)objc_msgSend)(self, sel, a); }
 void vmsg1_usize(id self, SEL sel, unsigned long a) { ((vmsg1_usize_t)objc_msgSend)(self, sel, a); }
 void vmsg1_f64(id self, SEL sel, double a) { ((vmsg1_f64_t)objc_msgSend)(self, sel, a); }
+void vmsg1_f32(id self, SEL sel, float a) { ((vmsg1_f32_t)objc_msgSend)(self, sel, a); }
+void vmsg1_rect(id self, SEL sel, CGRect r) { ((vmsg1_rect_t)objc_msgSend)(self, sel, r); }
+void vmsg1_point(id self, SEL sel, CGPoint p) { ((vmsg1_point_t)objc_msgSend)(self, sel, p); }
 void vmsg2_rect_bool(id self, SEL sel, CGRect r, bool a) { ((vmsg2_rect_bool_t)objc_msgSend)(self, sel, r, a); }
 void vmsg2_id_id(id self, SEL sel, id a, id b) { ((vmsg2_id_id_t)objc_msgSend)(self, sel, a, b); }
 
