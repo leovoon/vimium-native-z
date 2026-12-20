@@ -24,6 +24,7 @@ const event_dispatch = @import("../platform/event_dispatch.zig");
 const clipboard = @import("../platform/clipboard.zig");
 const input_source = @import("../platform/input_source.zig");
 const system_io = @import("../platform/system_io.zig");
+const objc = @import("../platform/objc.zig");
 
 // Hint mode: typed label selection (click/copy), search mode with
 // occurrence cycling, z-index inversion, and menu-bar hints.
@@ -114,8 +115,9 @@ pub const HintMode = struct {
     // Drains AX references and recycles the session arena. Only safe when no
     // hint is on screen anymore.
     fn resetSessionResources(self: *HintMode) void {
-        ax_bridge.drainPendingReleases();
-        _ = self.traversal_arena.reset(.retain_capacity);
+        // Return every traversal page to the OS instead of keeping the
+        // arena's high-water mark mapped for the life of the process.
+        _ = self.traversal_arena.reset(.free_all);
     }
 
     pub fn matchesTrigger(self: *const HintMode, event: KeyMapping.KeyEvent) bool {
@@ -158,6 +160,8 @@ pub const HintMode = struct {
     }
 
     pub fn runTraversal(self: *HintMode) void {
+        const pool = objc.autoreleasePoolPush();
+        defer objc.autoreleasePoolPop(pool);
         const arena = self.traversal_arena.allocator();
         self.cancel_requested.store(false, .release);
         const debug = self.deps.config.debug_enabled;
@@ -269,6 +273,8 @@ pub const HintMode = struct {
     }
 
     pub fn handleEvent(self: *HintMode, event: KeyMapping.KeyEvent) bool {
+        const pool = objc.autoreleasePoolPush();
+        defer objc.autoreleasePoolPop(pool);
         if (self.sub_mode == .inactive) {
             return false;
         }

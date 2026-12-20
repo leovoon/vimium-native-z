@@ -13,6 +13,7 @@ const window_host = @import("../platform/window_host.zig");
 const event_dispatch = @import("../platform/event_dispatch.zig");
 const input_source = @import("../platform/input_source.zig");
 const system_io = @import("../platform/system_io.zig");
+const objc = @import("../platform/objc.zig");
 
 // Grid mode: labeled cell grid for mouse placement, then a mouse-control
 // mode with hjkl movement, click/drag, and smooth scrolling.
@@ -92,6 +93,8 @@ pub const GridMode = struct {
     }
 
     pub fn startGrid(self: *GridMode) void {
+        const pool = objc.autoreleasePoolPush();
+        defer objc.autoreleasePoolPop(pool);
         self.sub_mode = .grid_select;
         self.search_query.clear();
         self.needs_grid_redraw = true;
@@ -106,6 +109,8 @@ pub const GridMode = struct {
     }
 
     pub fn startScroll(self: *GridMode, center: geometry.AXPoint) void {
+        const pool = objc.autoreleasePoolPush();
+        defer objc.autoreleasePoolPop(pool);
         self.sub_mode = .mouse_control;
         self.count_digits.clear();
         self.cursor_position = center;
@@ -136,6 +141,8 @@ pub const GridMode = struct {
     }
 
     pub fn handleEvent(self: *GridMode, event: KeyMapping.KeyEvent) bool {
+        const pool = objc.autoreleasePoolPush();
+        defer objc.autoreleasePoolPop(pool);
         const bindings = &self.deps.config.key_bindings;
         if (self.sub_mode == .inactive) {
             return false;
