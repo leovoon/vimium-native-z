@@ -23,18 +23,25 @@ pub const OverlayWindow = struct {
     backing_scale: f64 = 2.0,
 
     pub fn createFrame(frame_cocoa: c.CGRect, backing_scale: f64) OverlayWindow {
+        const pool = objc.autoreleasePoolPush();
+        defer objc.autoreleasePoolPop(pool);
         const window_class = objc.getClass("NSWindow");
         const window = objc.sendId0(window_class, objc.sel("alloc"));
-        // Borderless (styleMask 0), buffered backing (2), non-deferred.
+        std.debug.assert(window != null);
+        // Borderless (styleMask 0), buffered backing (2), deferred backing
+        // allocation: the backing store is only created when first shown.
         const created = objc.sendId3Rect(
             window,
             objc.sel("initWithContentRect:styleMask:backing:defer:"),
             frame_cocoa,
             0,
             2,
-            false,
+            true,
         );
         std.debug.assert(created != null);
+        // Release the window's content when it is ordered out so WindowServer
+        // does not retain the backing store of a hidden overlay.
+        objc.sendVoid1Bool(created, objc.sel("setOneShot:"), true);
         objc.sendVoid1Bool(created, objc.sel("setOpaque:"), false);
         objc.sendVoid1Bool(created, objc.sel("setHasShadow:"), false);
         objc.sendVoid1Bool(created, objc.sel("setReleasedWhenClosed:"), false);
@@ -45,7 +52,7 @@ pub const OverlayWindow = struct {
         objc.sendVoid1Bool(created, objc.sel("setIgnoresMouseEvents:"), true);
         // canJoinAllSpaces | stationary | fullScreenAuxiliary.
         objc.sendVoid1Usize(created, objc.sel("setCollectionBehavior:"), 1 | 16 | 256);
-        objc.sendVoid2RectBool(created, objc.sel("setFrame:display:"), frame_cocoa, true);
+        objc.sendVoid2RectBool(created, objc.sel("setFrame:display:"), frame_cocoa, false);
 
         // Layer-hosting content view: create and assign our own CALayer before
         // setWantsLayer. A merely layer-backed view lets AppKit own (and clear)
@@ -56,12 +63,18 @@ pub const OverlayWindow = struct {
         const layer = objc.sendId0(objc.sendId0(layer_class, objc.sel("alloc")), objc.sel("init"));
         std.debug.assert(layer != null);
         objc.sendVoid1F64(layer, objc.sel("setContentsScale:"), backing_scale);
+        // Top-left origin for sublayer frames/positions, matching CanvasRect.
+        objc.sendVoid1Bool(layer, objc.sel("setGeometryFlipped:"), true);
+        objc.sendVoid1Bool(layer, objc.sel("setMasksToBounds:"), true);
         objc.sendVoid1Id(content_view, objc.sel("setLayer:"), layer);
         objc.sendVoid1Bool(content_view, objc.sel("setWantsLayer:"), true);
         return .{ .window = created, .layer = layer, .backing_scale = backing_scale };
     }
 
     pub fn show(self: *OverlayWindow) void {
+        if (self.window == null) {
+            return;
+        }
         // An accessory app's borderless window is not ordered in front by
         // makeKeyAndOrderFront; orderFrontRegardless works across apps and
         // full-screen spaces.
@@ -74,22 +87,71 @@ pub const OverlayWindow = struct {
             return;
         }
         self.backing_scale = backing_scale;
-        objc.sendVoid2RectBool(self.window, objc.sel("setFrame:display:"), frame_cocoa, true);
+        const current = objc.sendRect0(self.window, objc.sel("frame"));
+        if (!rectEqual(current, frame_cocoa)) {
+            objc.sendVoid2RectBool(self.window, objc.sel("setFrame:display:"), frame_cocoa, false);
+        }
         if (self.layer != null) {
             objc.sendVoid1F64(self.layer, objc.sel("setContentsScale:"), backing_scale);
         }
     }
 
+    // Re-queries the main screen and keeps the window/layer in sync with it.
+    pub fn syncToMainScreen(self: *OverlayWindow) MainScreenMetrics {
+        const metrics = mainScreenMetrics();
+        self.backing_scale = metrics.backing_scale;
+        if (self.window != null) {
+            const current = objc.sendRect0(self.window, objc.sel("frame"));
+            if (!rectEqual(current, metrics.main_frame_cocoa)) {
+                objc.sendVoid2RectBool(self.window, objc.sel("setFrame:display:"), metrics.main_frame_cocoa, false);
+            }
+        }
+        if (self.layer != null) {
+            objc.sendVoid1F64(self.layer, objc.sel("setContentsScale:"), metrics.backing_scale);
+        }
+        return metrics;
+    }
+
+    pub fn rootLayer(self: *const OverlayWindow) objc.Id {
+        return self.layer;
+    }
+
+    // Drop the rasterized backing image and any sublayers so a hidden window
+    // does not keep its backing store alive in WindowServer.
+    pub fn clearLayer(self: *OverlayWindow) void {
+        if (self.layer == null) {
+            return;
+        }
+        const pool = objc.autoreleasePoolPush();
+        defer objc.autoreleasePoolPop(pool);
+        objc.beginTransactionDisableActions();
+        defer objc.commitAndFlushTransaction();
+        objc.sendVoid1Id(self.layer, objc.sel("setContents:"), null);
+        objc.sendVoid1Id(self.layer, objc.sel("setSublayers:"), null);
+    }
+
     pub fn hide(self: *OverlayWindow) void {
+        self.clearLayer();
+        if (self.window == null) {
+            return;
+        }
         objc.sendVoid1Id(self.window, objc.sel("orderOut:"), null);
     }
 
     pub fn setLayerImage(self: *OverlayWindow, image: c.CGImageRef) void {
+        if (self.layer == null) {
+            return;
+        }
         objc.beginTransactionDisableActions();
         defer objc.commitAndFlushTransaction();
         objc.sendVoid1Id(self.layer, objc.sel("setContents:"), image);
     }
 };
+
+fn rectEqual(a: c.CGRect, b: c.CGRect) bool {
+    return a.origin.x == b.origin.x and a.origin.y == b.origin.y and
+        a.size.width == b.size.width and a.size.height == b.size.height;
+}
 
 pub fn initializeApplication() void {
     const app_class = objc.getClass("NSApplication");

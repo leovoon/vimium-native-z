@@ -4,6 +4,7 @@ const constants = @import("constants");
 const geometry = @import("../core/geometry.zig");
 const Config = @import("../core/Config.zig").Config;
 const system_io = @import("../platform/system_io.zig");
+const objc = @import("../platform/objc.zig");
 const window_host = @import("../platform/window_host.zig");
 const permissions = @import("../platform/permissions.zig");
 const status_item = @import("../platform/status_item.zig");
@@ -27,16 +28,11 @@ pub const AppRuntime = struct {
     config: Config = undefined,
     recorder: TraversalRecorder = .{},
     input_source_controller: input_source.InputSourceController = .{},
-    hints_window: window_host.OverlayWindow = .{},
-    grid_window: window_host.OverlayWindow = .{},
-    mouse_window: window_host.OverlayWindow = .{},
-    hints_canvas: OverlayCanvas = .{},
-    grid_canvas: OverlayCanvas = .{},
-    mouse_canvas: OverlayCanvas = .{},
+    overlay_window: window_host.OverlayWindow = .{},
+    overlay_canvas: OverlayCanvas = .{},
     hint_mode: HintMode = undefined,
     grid_mode: GridMode = undefined,
     router: EventRouter = undefined,
-    canvas_allocator: std.heap.ArenaAllocator = undefined,
     window_geometry: window_host.MainScreenMetrics = undefined,
     recorder_entries: []TraversalRecorderEntry = &.{},
 
@@ -45,7 +41,6 @@ pub const AppRuntime = struct {
         // does not assign explicitly.
         target.* = .{ .allocator = allocator };
         Config.initDefault(&target.config);
-        target.canvas_allocator = std.heap.ArenaAllocator.init(allocator);
         target.recorder.init(.{
             .print_line = recorderPrintLine,
             .print_ctx = @ptrCast(&recorder_io_context),
@@ -75,6 +70,10 @@ pub const AppRuntime = struct {
             }
         }
 
+        // Autorelease pool for one-time startup objects. It is popped
+        // explicitly before the run loop, which must not run inside it.
+        const setup_pool = objc.autoreleasePoolPush();
+
         // Debug-mode recorder storage is allocated once at startup.
         if (self.config.debug_enabled) {
             self.recorder_entries = self.allocator.alloc(
@@ -100,18 +99,16 @@ pub const AppRuntime = struct {
         // NSScreen.mainScreen is only meaningful once NSApplication exists.
         self.window_geometry = window_host.mainScreenMetrics();
 
-        // Per-screen overlay windows and canvases.
+        // One shared overlay window and canvas for hints, grid, and mouse.
         const metrics = self.window_geometry;
         const main_frame_cocoa = metrics.main_frame_cocoa;
-        self.hints_window = window_host.OverlayWindow.createFrame(main_frame_cocoa, metrics.backing_scale);
-        self.grid_window = window_host.OverlayWindow.createFrame(main_frame_cocoa, metrics.backing_scale);
-        self.mouse_window = window_host.OverlayWindow.createFrame(main_frame_cocoa, metrics.backing_scale);
-        try self.hints_canvas.init(self.allocator);
-        try self.grid_canvas.init(self.allocator);
-        try self.mouse_canvas.init(self.allocator);
-        try self.hints_canvas.resizeIfNeeded(self.allocator, main_frame_cocoa.size.width, main_frame_cocoa.size.height, metrics.backing_scale);
-        try self.grid_canvas.resizeIfNeeded(self.allocator, main_frame_cocoa.size.width, main_frame_cocoa.size.height, metrics.backing_scale);
-        try self.mouse_canvas.resizeIfNeeded(self.allocator, main_frame_cocoa.size.width, main_frame_cocoa.size.height, metrics.backing_scale);
+        self.overlay_window = window_host.OverlayWindow.createFrame(main_frame_cocoa, metrics.backing_scale);
+        try self.overlay_canvas.init(self.allocator);
+        _ = self.overlay_window.syncToMainScreen();
+        // Keep logical dimensions in sync without allocating the pixel buffer;
+        // draw code resizes the canvas lazily when it first runs.
+        self.overlay_canvas.width_points = main_frame_cocoa.size.width;
+        self.overlay_canvas.height_points = main_frame_cocoa.size.height;
 
         const menu_bar_rect = if (self.config.hint_menu_bar_enabled)
             menu_bar_host.menuBarRectAx() orelse geometry.AXRect{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = 0, .height = 0 } }
@@ -136,8 +133,8 @@ pub const AppRuntime = struct {
         self.hint_mode = undefined;
         HintMode.init(&self.hint_mode, .{
             .config = &self.config,
-            .hints_window = &self.hints_window,
-            .canvas = &self.hints_canvas,
+            .hints_window = &self.overlay_window,
+            .canvas = &self.overlay_canvas,
             .recorder = &self.recorder,
             .input_source = &self.input_source_controller,
             .menubar_rect = menu_bar_rect,
@@ -150,10 +147,10 @@ pub const AppRuntime = struct {
         });
         GridMode.init(&self.grid_mode, .{
             .config = &self.config,
-            .grid_window = &self.grid_window,
-            .mouse_window = &self.mouse_window,
-            .grid_canvas = &self.grid_canvas,
-            .mouse_canvas = &self.mouse_canvas,
+            .grid_window = &self.overlay_window,
+            .mouse_window = &self.overlay_window,
+            .grid_canvas = &self.overlay_canvas,
+            .mouse_canvas = &self.overlay_canvas,
             .input_source = &self.input_source_controller,
             .canvas_width_pt = main_frame_cocoa.size.width,
             .canvas_height_pt = main_frame_cocoa.size.height,
@@ -174,6 +171,8 @@ pub const AppRuntime = struct {
             std.process.exit(1);
         }
         system_io.printStdout("Listening to trigger key\n", .{});
+
+        objc.autoreleasePoolPop(setup_pool);
 
         // Run the non-terminating NSApplication loop.
         const app = objcSendSharedApp();
@@ -227,19 +226,16 @@ fn printPermissionHint(missing: permissions.MissingPermissions, reason: ?[]const
 }
 
 fn objcSendSharedApp() c.ObjCId {
-    const objc = @import("../platform/objc.zig");
     const cls = objc.getClass("NSApplication");
     return objc.sendId0(cls, objc.sel("sharedApplication"));
 }
 
 fn runNSApplicationLoop() void {
     const app = objcSendSharedApp();
-    const objc = @import("../platform/objc.zig");
     objc.sendVoid0(app, objc.sel("run"));
 }
 
 fn terminateNSApplication() void {
-    const objc = @import("../platform/objc.zig");
     const app = objcSendSharedApp();
     objc.sendVoid1Id(app, objc.sel("terminate:"), null);
 }
