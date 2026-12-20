@@ -104,6 +104,7 @@ pub const HintMode = struct {
     }
 
     pub fn deinit(self: *HintMode) void {
+        self.releaseHints();
         if (self.traversal_trigger_source != null) {
             c.CFRunLoopSourceInvalidate(self.traversal_trigger_source);
             c.CFRelease(self.traversal_trigger_source);
@@ -120,6 +121,15 @@ pub const HintMode = struct {
         _ = self.traversal_arena.reset(.free_all);
     }
 
+    // Every hint in `self.hints` owns one +1 AXUIElementRef. Release exactly
+    // once, wherever a session ends.
+    fn releaseHints(self: *HintMode) void {
+        for (self.hints.constSlice()) |hint| {
+            hint.raw_node.release();
+        }
+        self.hints.clear();
+    }
+
     pub fn matchesTrigger(self: *const HintMode, event: KeyMapping.KeyEvent) bool {
         if (self.deps.config.key_bindings.show_hints.matches(event)) {
             return true;
@@ -129,13 +139,13 @@ pub const HintMode = struct {
 
     pub fn start(self: *HintMode, event: KeyMapping.KeyEvent, frontmost_window: ?AXNode) void {
         _ = frontmost_window;
+        self.releaseHints();
         self.resetSessionResources();
         self.copy_mode = self.deps.config.key_bindings.show_copy_hints.matches(event);
         self.sub_mode = .loading;
         self.z_index_inverted = false;
         self.search_query.clear();
         self.search_selected_index = -1;
-        self.hints.clear();
         self.labels.clear();
         self.active_generation_id += 1;
         self.needs_redraw = true;
@@ -180,7 +190,6 @@ pub const HintMode = struct {
             self.deps.recorder.begin(true, self.deps.recorder_entries);
         }
 
-        var window_hints: BoundedList(HintElement, constants.hint_count_max) = .{};
         var window_found = false;
         const pid = ax_bridge.frontmostAppPid();
         if (pid) |process_id| {
@@ -196,7 +205,11 @@ pub const HintMode = struct {
                     .recorder = if (debug) self.deps.recorder else null,
                     .bench = if (debug) &timeline else null,
                 };
-                AXElement.findVisibleHints(window_node, options, arena, &window_hints);
+                // Hint nodes are collected straight into the session list:
+                // each appended hint owns its AX reference, so there is no
+                // second full-size list on the main thread stack and no
+                // aliased ownership to unwind afterwards.
+                AXElement.findVisibleHints(window_node, options, arena, &self.hints);
             }
         }
         diagLog("frontmost pid={?d} window_found={}", .{ pid, window_found });
@@ -214,9 +227,12 @@ pub const HintMode = struct {
             timeline.mark("menu_bar");
         }
 
-        const window_count = window_hints.count;
+        const window_count = self.hints.count;
         const menu_count = menu_bar_hints.count;
-        self.setTraversalResult(window_hints.constSlice(), menu_bar_hints.constSlice());
+        for (menu_bar_hints.constSlice()) |hint| {
+            self.hints.append(hint) catch hint.raw_node.release();
+        }
+        self.finalizeHints();
         diagLog("traversal window_hints={d} menu_bar_hints={d} deduped={d} labels={d}", .{
             window_count,
             menu_count,
@@ -241,20 +257,13 @@ pub const HintMode = struct {
         self.cancel_requested.store(true, .release);
         self.deps.hints_window.hide();
         self.sub_mode = .inactive;
-        self.hints.clear();
+        self.releaseHints();
         self.labels.clear();
         self.deps.input_source.restorePreviousLayout();
         self.resetSessionResources();
     }
 
-    pub fn setTraversalResult(self: *HintMode, window_hints: []const HintElement, menu_bar_hints: []const HintElement) void {
-        self.hints.clear();
-        for (window_hints) |hint| {
-            self.hints.append(hint) catch break;
-        }
-        for (menu_bar_hints) |hint| {
-            self.hints.append(hint) catch break;
-        }
+    fn finalizeHints(self: *HintMode) void {
         AXElement.deduplicateHintsByPoint(
             &self.hints,
             if (self.deps.config.debug_enabled) self.deps.recorder else null,

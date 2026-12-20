@@ -58,8 +58,6 @@ fn unlockAttributeCache() void {
 
 // Compatibility shim: AX references are now owned and released per AXNode, so
 // there is nothing left to drain. `HintMode.zig` still calls this symbol.
-pub fn drainPendingReleases() void {}
-
 pub const AxBridgeNode = struct {
     pub const Self = @This();
 
