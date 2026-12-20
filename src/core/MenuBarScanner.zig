@@ -66,10 +66,14 @@ pub fn scanMenuBarChunk(options: struct {
         const is_item_role = role == .menu_bar_item or role == .button;
         if (!is_item_role) {
             // Gaps between items hit the menu bar container itself.
+            found.raw_node.release();
             x += options.step_points;
             continue;
         }
-        options.output.append(found) catch return;
+        options.output.append(found) catch {
+            found.raw_node.release();
+            return;
+        };
         const item_max_x = if (found.attributes.position) |position|
             position.x + if (found.attributes.size) |size| size.width else 0.0
         else
@@ -86,21 +90,30 @@ pub fn buildMenuBarHints(
 ) void {
     _ = arena;
     output.clear();
-    for (items) |item| {
+    for (items, 0..) |item, index| {
         const role = if (item.attributes.role_text) |role_text|
             AXRole.fromString(role_text)
         else
             null;
         if (role != .menu_bar_item and role != .button) {
+            item.raw_node.release();
             continue;
         }
-        const position = item.attributes.position orelse continue;
-        const size = item.attributes.size orelse continue;
+        const position = item.attributes.position orelse {
+            item.raw_node.release();
+            continue;
+        };
+        const size = item.attributes.size orelse {
+            item.raw_node.release();
+            continue;
+        };
         const bound = geometry.AXRect{ .origin = position, .size = size };
         if (!geometry.rectHasPositiveArea(bound)) {
+            item.raw_node.release();
             continue;
         }
         if (size.width <= 1 or size.height <= 1) {
+            item.raw_node.release();
             continue;
         }
         output.append(.{
@@ -111,6 +124,14 @@ pub fn buildMenuBarHints(
             .hint_point = geometry.rectCenter(bound),
             .search_term = "",
             .is_menu_bar_item = true,
-        }) catch return;
+        }) catch {
+            // The input list is consumed by this function; release the rest
+            // so a full output cannot leak handles.
+            item.raw_node.release();
+            for (items[index + 1 ..]) |remaining| {
+                remaining.raw_node.release();
+            }
+            return;
+        };
     }
 }

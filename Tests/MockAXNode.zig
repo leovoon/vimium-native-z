@@ -20,11 +20,30 @@ pub const MockAXNode = struct {
     // Lets a test simulate two distinct IPC handles to one AX element:
     // identity and equality are then derived from this shared value.
     logical_identity: ?u64 = null,
+    // Number of times this node's handle was released. The mock release is a
+    // no-op except for counting, so tests can assert exact ownership.
+    releases: u32 = 0,
+    // Test hook fired when traversal attributes are fetched, used to trigger
+    // cancellation deterministically in the middle of a traversal.
+    traversal_hook: ?*const fn (node: *MockAXNode, context: ?*anyopaque) void = null,
+    hook_context: ?*anyopaque = null,
 
     pub const AttributePair = struct {
         name: []const u8,
         value: []const u8,
     };
+
+    // Shared counter across every mock node, so a test can assert that a whole
+    // traversal released exactly as many handles as it created.
+    pub var release_count: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+
+    pub fn resetReleaseCount() void {
+        release_count.store(0, .monotonic);
+    }
+
+    pub fn totalReleaseCount() usize {
+        return release_count.load(.monotonic);
+    }
 
     pub fn create(allocator: std.mem.Allocator) *MockAXNode {
         const new_node = allocator.create(MockAXNode) catch unreachable;
@@ -45,6 +64,7 @@ pub const MockAXNode = struct {
     pub const vtable: AXNode.VTable = .{
         .identity = identityImpl,
         .equals = equalsImpl,
+        .release = releaseImpl,
         .traversalAttributes = traversalAttributesImpl,
         .attributeString = attributeStringImpl,
         .children = childrenImpl,
@@ -62,6 +82,12 @@ pub const MockAXNode = struct {
         return self.logical_identity orelse @intFromPtr(ptr);
     }
 
+    fn releaseImpl(ptr: *anyopaque) void {
+        const self = cast(ptr);
+        self.releases += 1;
+        _ = release_count.fetchAdd(1, .monotonic);
+    }
+
     fn equalsImpl(ptr: *anyopaque, other_ptr: *anyopaque) bool {
         const self = cast(ptr);
         const other = cast(other_ptr);
@@ -75,6 +101,9 @@ pub const MockAXNode = struct {
 
     fn traversalAttributesImpl(ptr: *anyopaque, arena: std.mem.Allocator) AXTraversalAttributes {
         const self = cast(ptr);
+        if (self.traversal_hook) |hook| {
+            hook(self, self.hook_context);
+        }
         var children_array: [constants.ax_children_count_max]AXNode = undefined;
         var child_count: usize = 0;
         for (self.children) |child| {

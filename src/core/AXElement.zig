@@ -65,15 +65,17 @@ pub fn findVisibleHints(
     var visits: u32 = 0;
 
     if (!pushFrame(&stack, &stack_count, root_node, arena)) {
+        root_node.release();
         return;
     }
 
     while (stack_count > 0) {
         if (options.cancel_requested.load(.acquire)) {
-            output.clear();
+            unwindAndRelease(&stack, stack_count, output);
             return;
         }
         if (visits >= constants.ax_node_visit_count_max) {
+            unwindAndRelease(&stack, stack_count, output);
             return;
         }
         visits += 1;
@@ -86,6 +88,8 @@ pub fn findVisibleHints(
             decideSkipReason(frame, &stack, stack_count, options, arena);
             recordFrame(frame, options, &stack, stack_count);
             if (frame.pruned) {
+                releaseFrameChildren(frame, 0);
+                frame.node.release();
                 stack_count -= 1;
                 continue;
             }
@@ -95,9 +99,11 @@ pub fn findVisibleHints(
             const child = frame.children[frame.child_index];
             frame.child_index += 1;
             if (stack_count >= constants.ax_tree_depth_max) {
+                child.release();
                 continue;
             }
             if (!pushFrame(&stack, &stack_count, child, arena)) {
+                child.release();
                 continue;
             }
             continue;
@@ -114,11 +120,43 @@ pub fn findVisibleHints(
                     .hint_point = geometry.rectCenter(bound),
                     .search_term = "",
                     .is_menu_bar_item = false,
-                }) catch {};
+                }) catch {
+                    // Ownership only transfers on a successful append.
+                    frame.node.release();
+                };
+            } else {
+                frame.node.release();
             }
+        } else {
+            frame.node.release();
         }
         stack_count -= 1;
     }
+}
+
+fn releaseFrameChildren(frame: *Frame, first_index: u32) void {
+    var index = first_index;
+    while (index < frame.children.len) : (index += 1) {
+        frame.children[index].release();
+    }
+}
+
+fn unwindAndRelease(
+    stack: *StackFrames,
+    stack_count: u32,
+    output: *BoundedList(HintElement, constants.hint_count_max),
+) void {
+    var index = stack_count;
+    while (index > 0) {
+        index -= 1;
+        const frame = &stack[index];
+        releaseFrameChildren(frame, frame.child_index);
+        frame.node.release();
+    }
+    for (output.constSlice()) |hint| {
+        hint.raw_node.release();
+    }
+    output.clear();
 }
 
 fn pushFrame(
@@ -315,6 +353,8 @@ pub fn deduplicateHintsByPoint(
         if (!duplicate) {
             hints.items_buffer[write_index] = candidate;
             write_index += 1;
+        } else {
+            candidate.raw_node.release();
         }
     }
     hints.count = write_index;
@@ -342,43 +382,25 @@ pub fn copyTextForNode(
         return text;
     }
 
-    // Iterative BFS over descendants, bounded by depth and count.
-    var queue: BoundedList(AXNode, constants.ax_children_count_max) = .{};
-    var depths: BoundedList(u8, constants.ax_children_count_max) = .{};
-    var texts: BoundedList([]const u8, constants.ax_children_count_max) = .{};
+    // Iterative BFS over descendants, bounded by depth and count. The local
+    // queues intentionally stay small: text collection only needs a handful
+    // of pending descendants, not the whole children cap.
+    const text_bfs_capacity: u32 = 256;
+    var queue: BoundedList(AXNode, text_bfs_capacity) = .{};
+    var depths: BoundedList(u8, text_bfs_capacity) = .{};
+    var texts: BoundedList([]const u8, text_bfs_capacity) = .{};
     var head: u32 = 0;
-    const enqueueChildren = struct {
-        fn enqueue(
-            nodes: []const AXNode,
-            depth: u8,
-            queue_ptr: *BoundedList(AXNode, constants.ax_children_count_max),
-            depths_ptr: *BoundedList(u8, constants.ax_children_count_max),
-            texts_ptr: *BoundedList([]const u8, constants.ax_children_count_max),
-            alloc: std.mem.Allocator,
-        ) void {
-            for (nodes) |child| {
-                const attrs = child.traversalAttributes(alloc);
-                const child_role = if (attrs.role_text) |role_text| AXRole.fromString(role_text) else null;
-                if (child_role == .static_text) {
-                    if (ownTextForNode(child, alloc)) |text| {
-                        texts_ptr.append(text) catch {};
-                    }
-                } else {
-                    queue_ptr.append(child) catch {};
-                    depths_ptr.append(depth) catch {};
-                }
-            }
-        }
-    }.enqueue;
-    enqueueChildren(node.children(arena), 0, &queue, &depths, &texts, arena);
+    enqueueTextChildren(node.children(arena), 0, &queue, &depths, &texts, arena);
     while (head < queue.count) {
         const current = queue.items_buffer[head];
         const current_depth = depths.items_buffer[head];
         head += 1;
         if (current_depth >= constants.ax_descendant_text_depth_max) {
+            current.release();
             continue;
         }
-        enqueueChildren(current.children(arena), current_depth + 1, &queue, &depths, &texts, arena);
+        enqueueTextChildren(current.children(arena), current_depth + 1, &queue, &depths, &texts, arena);
+        current.release();
     }
 
     if (texts.count == 0) {
@@ -399,6 +421,40 @@ pub fn copyTextForNode(
         }
     }
     return joined[0..offset];
+}
+
+fn enqueueTextChildren(
+    nodes: []const AXNode,
+    depth: u8,
+    queue: *BoundedList(AXNode, 256),
+    depths: *BoundedList(u8, 256),
+    texts: *BoundedList([]const u8, 256),
+    arena: std.mem.Allocator,
+) void {
+    for (nodes) |child| {
+        const attrs = child.traversalAttributes(arena);
+        // This BFS only needs the role; the child handles fetched here are
+        // owned, so release them (they are re-fetched when the node is popped).
+        for (attrs.children) |grandchild| {
+            grandchild.release();
+        }
+        const child_role = if (attrs.role_text) |role_text| AXRole.fromString(role_text) else null;
+        if (child_role == .static_text) {
+            if (ownTextForNode(child, arena)) |text| {
+                texts.append(text) catch {};
+            }
+            child.release();
+        } else {
+            queue.append(child) catch {
+                child.release();
+                continue;
+            };
+            depths.append(depth) catch {
+                _ = queue.pop();
+                child.release();
+            };
+        }
+    }
 }
 
 pub fn ownTextForNode(

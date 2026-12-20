@@ -4,19 +4,15 @@ const constants = @import("constants");
 const AXNode = @import("../core/AXNode.zig").AXNode;
 const AXTraversalAttributes = @import("../core/AXNode.zig").AXTraversalAttributes;
 const geometry = @import("../core/geometry.zig");
-const BoundedList = @import("../core/BoundedList.zig").BoundedList;
 const objc = @import("objc.zig");
 
 // Real `AXUIElementRef` implementation of the core `AXNode` vtable. Uses
 // batched `AXUIElementCopyMultipleAttributeValues` (one IPC round trip per
-// node). Since the core layer treats nodes as short-lived fat pointers, the
-// bridge tracks every owned element reference in a mutex-guarded bounded
-// pending-release list; `drainPendingReleases()` frees them once a traversal
-// snapshot is no longer needed. This keeps each hint discovery bounded in
-// memory and safe across the menu-bar worker threads.
+// node). Every AXNode handed out owns exactly one CF reference and is freed
+// through the vtable's `release`, so ownership is scoped to the traversal that
+// created it instead of being retained in a process-wide list.
 
-var pending_mutex: std.atomic.Mutex = .unlocked;
-var pending_releases: BoundedList(c.CFTypeRef, constants.ax_node_visit_count_max * 2) = .{};
+var attribute_mutex: std.atomic.Mutex = .unlocked;
 
 const AttributeCache = struct {
     role: c.CFStringRef,
@@ -30,8 +26,8 @@ var cached_attributes: ?AttributeCache = null;
 
 // Built once under the mutex so traversal allocates zero CFStrings per node.
 fn attributeCache() *AttributeCache {
-    lockPending();
-    defer unlockPending();
+    lockAttributeCache();
+    defer unlockAttributeCache();
     if (cached_attributes == null) {
         const role = cfString("AXRole");
         const position = cfString("AXPosition");
@@ -50,46 +46,19 @@ fn attributeCache() *AttributeCache {
     return &cached_attributes.?;
 }
 
-fn lockPending() void {
-    while (!pending_mutex.tryLock()) {
+fn lockAttributeCache() void {
+    while (!attribute_mutex.tryLock()) {
         std.atomic.spinLoopHint();
     }
 }
 
-fn unlockPending() void {
-    pending_mutex.unlock();
+fn unlockAttributeCache() void {
+    attribute_mutex.unlock();
 }
 
-fn trackRetain(value: c.CFTypeRef) c.CFTypeRef {
-    if (value == null) {
-        return null;
-    }
-    _ = c.CFRetain(value);
-    return trackOwned(value);
-}
-
-// Takes ownership of an already +1 Create/Copy reference.
-fn trackOwned(value: c.CFTypeRef) c.CFTypeRef {
-    if (value == null) {
-        return null;
-    }
-    lockPending();
-    defer unlockPending();
-    pending_releases.append(value) catch {
-        // Never hand back a released reference.
-        c.CFRelease(value);
-        return null;
-    };
-    return value;
-}
-
-pub fn drainPendingReleases() void {
-    lockPending();
-    defer unlockPending();
-    while (pending_releases.pop()) |value| {
-        c.CFRelease(value);
-    }
-}
+// Compatibility shim: AX references are now owned and released per AXNode, so
+// there is nothing left to drain. `HintMode.zig` still calls this symbol.
+pub fn drainPendingReleases() void {}
 
 pub const AxBridgeNode = struct {
     pub const Self = @This();
@@ -105,6 +74,7 @@ pub const AxBridgeNode = struct {
     pub const vtable: AXNode.VTable = .{
         .identity = identityImpl,
         .equals = equalsImpl,
+        .release = releaseImpl,
         .traversalAttributes = traversalAttributesImpl,
         .attributeString = attributeStringImpl,
         .children = childrenImpl,
@@ -121,6 +91,10 @@ pub const AxBridgeNode = struct {
 
     fn equalsImpl(ptr: *anyopaque, other_ptr: *anyopaque) bool {
         return c.CFEqual(@ptrCast(ptr), @ptrCast(other_ptr));
+    }
+
+    fn releaseImpl(ptr: *anyopaque) void {
+        c.CFRelease(@ptrCast(ptr));
     }
 
     fn traversalAttributesImpl(ptr: *anyopaque, arena: std.mem.Allocator) AXTraversalAttributes {
@@ -149,7 +123,7 @@ pub const AxBridgeNode = struct {
                     // place of the role; only a real CFString is readable.
                     const role_ref: c.CFTypeRef = @ptrCast(@constCast(role));
                     if (c.CFGetTypeID(role_ref) == c.CFStringGetTypeID()) {
-                        result.role_text = cfStringSliceAlloc(role_ref, arena);
+                        result.role_text = roleTextFromCF(role_ref, arena);
                     }
                 }
                 if (position_value != null and c.CFGetTypeID(@ptrCast(@constCast(position_value.?))) == c.AXValueGetTypeID()) {
@@ -172,7 +146,7 @@ pub const AxBridgeNode = struct {
         }
 
         // Fallback to individual fetches (mirrors Swift).
-        result.role_text = attributeStringImpl(ptr, "AXRole", arena);
+        result.role_text = attributeRoleText(element, arena);
         if (attributeValuePoint(element, "AXPosition")) |point| {
             result.position = point;
         }
@@ -282,14 +256,17 @@ pub const AxBridgeNode = struct {
                 continue;
             }
             const element: c.AXUIElementRef = @ptrCast(@constCast(value));
-            const retained = trackRetain(element);
-            if (retained == null) {
-                continue;
-            }
-            children[child_count] = wrap(retained.?);
+            // The array only lends its elements; the returned AXNode owns +1.
+            _ = c.CFRetain(element);
+            children[child_count] = wrap(element);
             child_count += 1;
         }
-        return arena.dupe(AXNode, children[0..child_count]) catch &.{};
+        return arena.dupe(AXNode, children[0..child_count]) catch {
+            for (children[0..child_count]) |child| {
+                child.release();
+            }
+            return &.{};
+        };
     }
 
     fn attributeValuePoint(element: c.AXUIElementRef, attribute: []const u8) ?geometry.AXPoint {
@@ -326,6 +303,26 @@ pub const AxBridgeNode = struct {
             return null;
         }
         return .{ .width = size.width, .height = size.height };
+    }
+
+    fn roleTextFromCF(role_ref: c.CFTypeRef, arena: std.mem.Allocator) ?[]const u8 {
+        var buffer: [64]u8 = undefined;
+        const slice = objc.cfStringToSlice(role_ref, &buffer) orelse return null;
+        return AXNode.parseRoleText(slice, arena);
+    }
+
+    fn attributeRoleText(element: c.AXUIElementRef, arena: std.mem.Allocator) ?[]const u8 {
+        var value: c.CFTypeRef = null;
+        const attribute_cf = cfString("AXRole");
+        defer c.CFRelease(attribute_cf);
+        if (c.AXUIElementCopyAttributeValue(element, attribute_cf, &value) != c.kAXErrorSuccess or value == null) {
+            return null;
+        }
+        defer c.CFRelease(value.?);
+        if (c.CFGetTypeID(value.?) != c.CFStringGetTypeID()) {
+            return null;
+        }
+        return roleTextFromCF(value.?, arena);
     }
 
     fn cfStringSliceAlloc(text: ?*const anyopaque, arena: std.mem.Allocator) ?[]const u8 {
@@ -366,11 +363,7 @@ pub fn frontmostFocusedWindow(pid: c.pid_t) ?AXNode {
         c.CFGetTypeID(window.?) == c.AXUIElementGetTypeID())
     {
         const element: c.AXUIElementRef = @ptrCast(@alignCast(window.?));
-        const owned = trackOwned(element);
-        if (owned == null) {
-            return null;
-        }
-        return AxBridgeNode.wrap(owned.?);
+        return AxBridgeNode.wrap(element);
     }
     if (window != null) {
         c.CFRelease(window.?);
@@ -384,11 +377,7 @@ pub fn frontmostFocusedWindow(pid: c.pid_t) ?AXNode {
         c.CFGetTypeID(window.?) == c.AXUIElementGetTypeID())
     {
         const element: c.AXUIElementRef = @ptrCast(@alignCast(window.?));
-        const owned = trackOwned(element);
-        if (owned == null) {
-            return null;
-        }
-        return AxBridgeNode.wrap(owned.?);
+        return AxBridgeNode.wrap(element);
     }
     if (window != null) {
         c.CFRelease(window.?);
@@ -439,9 +428,21 @@ pub fn menuBarHitTest(point: geometry.AXPoint, timeout_seconds: f32) HitTestErro
     }
     // A per-app messaging timeout prevents a hung app from stalling the scan.
     _ = c.AXUIElementSetMessagingTimeout(element.?, timeout_seconds);
-    const owned = trackOwned(element.?);
-    if (owned == null) {
-        return null;
+    // CopyElementAtPosition follows the Create rule: the caller owns +1.
+    return AxBridgeNode.wrap(element.?);
+}
+
+/// Menu-bar-specific fetch: only the attributes needed to place a hint, and
+/// never AXChildren (which would retain the whole subtree of every item).
+pub fn menuBarItemAttributes(node: AXNode, arena: std.mem.Allocator) AXTraversalAttributes {
+    const element = AxBridgeNode.cast(node.ptr);
+    var result = AXTraversalAttributes{};
+    result.role_text = AxBridgeNode.attributeRoleText(element, arena);
+    if (AxBridgeNode.attributeValuePoint(element, "AXPosition")) |point| {
+        result.position = point;
     }
-    return AxBridgeNode.wrap(owned.?);
+    if (AxBridgeNode.attributeValueSize(element, "AXSize")) |size| {
+        result.size = size;
+    }
+    return result;
 }

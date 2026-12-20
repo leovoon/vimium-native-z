@@ -27,6 +27,11 @@ pub fn run() !void {
     try testDuplicatePointDeduplication();
     try testSmallNodeThresholdDoesNotChangeOutcome();
     try testOutsideWindowElementIsNotHintableButChildrenTraversed();
+    try testPrunedSubtreeReleasesEveryOwnedHandle();
+    try testSkippedNodeReleasedWhileHintSurvivesUntilCallerReleases();
+    try testDuplicatePointReleasesExactlyOneHandle();
+    try testCancellationMidTraversalReleasesEveryHandle();
+    try testKnownRoleParsingDoesNotAllocate();
 }
 
 const window_frame = geometry.AXRect{
@@ -484,4 +489,215 @@ fn testOutsideWindowElementIsNotHintableButChildrenTraversed() !void {
     // pruned, but its intersection with the normalized window (0..176) is
     // empty, so it is skipped as outside-window.
     try std.testing.expectEqual(@as(usize, 0), hints.len);
+}
+
+const AXNode = core.AXNode.AXNode;
+const HintList = core.BoundedList(core.AXElement.HintElement, constants.hint_count_max);
+
+fn runTraversal(env: *TestEnv, root: AXNode, output: *HintList) void {
+    const options = TraversalOptions{
+        .window_bound = window_frame,
+        .status_bar_height_points = status_bar_height,
+        .hint_text_enabled = false,
+        .small_node_threshold = 750,
+        .ignore_empty_depth = 0,
+        .cancel_requested = &env.cancel,
+        .recorder = null,
+        .bench = null,
+    };
+    AXElement.findVisibleHints(root, options, env.arena(), output);
+}
+
+fn testPrunedSubtreeReleasesEveryOwnedHandle() !void {
+    MockAXNode.resetReleaseCount();
+    var env = TestEnv.init(std.heap.page_allocator);
+    const inner = makeNode(&env, .button, .{
+        .origin = .{ .x = 10.0, .y = 10.0 },
+        .size = .{ .width = 20.0, .height = 20.0 },
+    });
+    const offscreen = makeNode(&env, .group, .{
+        .origin = .{ .x = 0.0, .y = 500.0 },
+        .size = .{ .width = 100.0, .height = 100.0 },
+    });
+    const window = makeNode(&env, .window, window_frame);
+    setChildren(offscreen, &.{inner});
+    setChildren(window, &.{offscreen});
+
+    var output: HintList = .{};
+    runTraversal(&env, window.node(), &output);
+
+    try std.testing.expectEqual(@as(u32, 0), output.count);
+    // The pruned group and its never-visited child are released immediately.
+    try std.testing.expectEqual(@as(u32, 1), offscreen.releases);
+    try std.testing.expectEqual(@as(u32, 1), inner.releases);
+    // The root is consumed by the traversal too.
+    try std.testing.expectEqual(@as(u32, 1), window.releases);
+    try std.testing.expectEqual(@as(usize, 3), MockAXNode.totalReleaseCount());
+}
+
+fn testSkippedNodeReleasedWhileHintSurvivesUntilCallerReleases() !void {
+    MockAXNode.resetReleaseCount();
+    var env = TestEnv.init(std.heap.page_allocator);
+    const button = makeNode(&env, .button, .{
+        .origin = .{ .x = 0.0, .y = 0.0 },
+        .size = .{ .width = 20.0, .height = 20.0 },
+    });
+    const tiny = makeNode(&env, .button, .{
+        .origin = .{ .x = 0.0, .y = 0.0 },
+        .size = .{ .width = 1.0, .height = 20.0 },
+    });
+    const group = makeNode(&env, .group, .{
+        .origin = .{ .x = 0.0, .y = 0.0 },
+        .size = .{ .width = 100.0, .height = 100.0 },
+    });
+    const window = makeNode(&env, .window, window_frame);
+    setChildren(group, &.{ button, tiny });
+    setChildren(window, &.{group});
+
+    var output: HintList = .{};
+    runTraversal(&env, window.node(), &output);
+
+    try std.testing.expectEqual(@as(u32, 1), output.count);
+    try std.testing.expectEqual(@as(u32, 1), tiny.releases);
+    try std.testing.expectEqual(@as(u32, 1), group.releases);
+    try std.testing.expectEqual(@as(u32, 1), window.releases);
+    // The surviving hint owns its reference until the caller consumes it.
+    try std.testing.expectEqual(@as(u32, 0), button.releases);
+
+    output.items_buffer[0].raw_node.release();
+    try std.testing.expectEqual(@as(u32, 1), button.releases);
+    try std.testing.expectEqual(@as(usize, 4), MockAXNode.totalReleaseCount());
+}
+
+fn testDuplicatePointReleasesExactlyOneHandle() !void {
+    MockAXNode.resetReleaseCount();
+    var env = TestEnv.init(std.heap.page_allocator);
+    const button_a = makeNode(&env, .button, .{
+        .origin = .{ .x = 10.0, .y = 10.0 },
+        .size = .{ .width = 20.0, .height = 20.0 },
+    });
+    const button_b = makeNode(&env, .button, .{
+        .origin = .{ .x = 10.0, .y = 10.0 },
+        .size = .{ .width = 20.0, .height = 20.0 },
+    });
+    const window = makeNode(&env, .window, window_frame);
+    setChildren(window, &.{ button_a, button_b });
+
+    var output: HintList = .{};
+    runTraversal(&env, window.node(), &output);
+    try std.testing.expectEqual(@as(u32, 2), output.count);
+    try std.testing.expectEqual(@as(u32, 0), button_a.releases);
+    try std.testing.expectEqual(@as(u32, 0), button_b.releases);
+
+    AXElement.deduplicateHintsByPoint(&output, null);
+    try std.testing.expectEqual(@as(u32, 1), output.count);
+    // The duplicate is released at dedupe time, the survivor only by caller.
+    try std.testing.expectEqual(@as(u32, 1), button_b.releases);
+    try std.testing.expectEqual(@as(u32, 0), button_a.releases);
+
+    output.items_buffer[0].raw_node.release();
+    try std.testing.expectEqual(@as(u32, 1), button_a.releases);
+    try std.testing.expectEqual(@as(usize, 3), MockAXNode.totalReleaseCount());
+}
+
+const CancelHook = struct {
+    cancel: *std.atomic.Value(bool),
+    trigger: *MockAXNode,
+
+    fn fire(node: *MockAXNode, context: ?*anyopaque) void {
+        const self: *CancelHook = @ptrCast(@alignCast(context.?));
+        if (node == self.trigger) {
+            self.cancel.store(true, .release);
+        }
+    }
+};
+
+fn testCancellationMidTraversalReleasesEveryHandle() !void {
+    MockAXNode.resetReleaseCount();
+    var env = TestEnv.init(std.heap.page_allocator);
+    const button_1 = makeNode(&env, .button, .{
+        .origin = .{ .x = 0.0, .y = 0.0 },
+        .size = .{ .width = 20.0, .height = 20.0 },
+    });
+    const button_2 = makeNode(&env, .button, .{
+        .origin = .{ .x = 40.0, .y = 0.0 },
+        .size = .{ .width = 20.0, .height = 20.0 },
+    });
+    const button_3 = makeNode(&env, .button, .{
+        .origin = .{ .x = 80.0, .y = 0.0 },
+        .size = .{ .width = 20.0, .height = 20.0 },
+    });
+    const group = makeNode(&env, .group, .{
+        .origin = .{ .x = 0.0, .y = 0.0 },
+        .size = .{ .width = 100.0, .height = 100.0 },
+    });
+    const window = makeNode(&env, .window, window_frame);
+    setChildren(group, &.{ button_1, button_2 });
+    setChildren(window, &.{ group, button_3 });
+
+    var hook = CancelHook{ .cancel = &env.cancel, .trigger = button_1 };
+    button_1.traversal_hook = CancelHook.fire;
+    button_1.hook_context = &hook;
+
+    var output: HintList = .{};
+    runTraversal(&env, window.node(), &output);
+
+    // button_1 was hinted before cancellation, then released on unwind.
+    try std.testing.expectEqual(@as(u32, 0), output.count);
+    for ([_]*MockAXNode{ button_1, button_2, button_3, group, window }) |node| {
+        try std.testing.expectEqual(@as(u32, 1), node.releases);
+    }
+    try std.testing.expectEqual(@as(usize, 5), MockAXNode.totalReleaseCount());
+}
+
+const CountingAllocator = struct {
+    parent: std.mem.Allocator,
+    allocs: usize = 0,
+
+    fn allocator(self: *CountingAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    const vtable = std.mem.Allocator.VTable{
+        .alloc = alloc,
+        .resize = resize,
+        .remap = remap,
+        .free = free,
+    };
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *CountingAllocator = @ptrCast(@alignCast(context));
+        self.allocs += 1;
+        return self.parent.rawAlloc(len, alignment, ret_addr);
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *CountingAllocator = @ptrCast(@alignCast(context));
+        return self.parent.rawResize(memory, alignment, new_len, ret_addr);
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *CountingAllocator = @ptrCast(@alignCast(context));
+        return self.parent.rawRemap(memory, alignment, new_len, ret_addr);
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *CountingAllocator = @ptrCast(@alignCast(context));
+        self.parent.rawFree(memory, alignment, ret_addr);
+    }
+};
+
+fn testKnownRoleParsingDoesNotAllocate() !void {
+    var buffer: [1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    var counting = CountingAllocator{ .parent = fixed.allocator() };
+    const arena = counting.allocator();
+
+    const known = AXNode.parseRoleText("AXButton", arena);
+    try std.testing.expectEqualStrings("AXButton", known.?);
+    try std.testing.expectEqual(@as(usize, 0), counting.allocs);
+
+    const unknown = AXNode.parseRoleText("AXCustomWidget", arena);
+    try std.testing.expectEqualStrings("AXCustomWidget", unknown.?);
+    try std.testing.expectEqual(@as(usize, 1), counting.allocs);
 }
