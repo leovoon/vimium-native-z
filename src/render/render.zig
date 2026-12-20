@@ -5,3 +5,5 @@ pub const grid_renderer = @import("grid_renderer.zig");
 pub const mouse_renderer = @import("mouse_renderer.zig");
 pub const GlyphAtlas = @import("GlyphAtlas.zig").GlyphAtlas;
 pub const hint_layers = @import("hint_layers.zig");
+pub const grid_layers = @import("grid_layers.zig");
+pub const mouse_layers = @import("mouse_layers.zig");
