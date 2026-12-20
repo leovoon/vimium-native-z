@@ -6,6 +6,7 @@ const geometry = @import("../core/geometry.zig");
 const HintElement = @import("../core/AXElement.zig").HintElement;
 const HintLabel = @import("../core/HintLabels.zig").HintLabel;
 const GlyphAtlas = @import("GlyphAtlas.zig").GlyphAtlas;
+const flipImageVertically = @import("GlyphAtlas.zig").flipImageVertically;
 
 // The shared binding declares `color: ?CGColorRef` where CGColorRef is itself
 // `?*anyopaque`, a double optional that Zig rejects for the C calling
@@ -100,7 +101,16 @@ pub const HintLayerScene = struct {
         self.labels = params.labels;
 
         var alphabet_buffer: [128]u8 = undefined;
-        const alphabet = collectAlphabet(params, &alphabet_buffer);
+        var alphabet_len = collectAlphabet(params, &alphabet_buffer).len;
+        // The search pill prefixes its text with '/', which is not a label
+        // character, so make sure the atlas has that glyph.
+        if (std.mem.indexOfScalar(u8, alphabet_buffer[0..alphabet_len], '/') == null and
+            alphabet_len < alphabet_buffer.len)
+        {
+            alphabet_buffer[alphabet_len] = '/';
+            alphabet_len += 1;
+        }
+        const alphabet = alphabet_buffer[0..alphabet_len];
         const hint_count = @min(params.hints.len, params.labels.len);
 
         objc.beginTransactionDisableActions();
@@ -677,7 +687,7 @@ fn createTriangleImage(
     }
     c.CGContextClosePath(bitmap.context);
     c.CGContextFillPath(bitmap.context);
-    return bitmap.finish();
+    return flipImageVertically(bitmap.finish());
 }
 
 fn createShadowImage(scale: f64) c.CGImageRef {
@@ -696,7 +706,7 @@ fn createShadowImage(scale: f64) c.CGImageRef {
         .size = .{ .width = 32, .height = 32 },
     }, 4.0);
     c.CGContextFillPath(bitmap.context);
-    return bitmap.finish();
+    return flipImageVertically(bitmap.finish());
 }
 
 // Same rounded-rectangle path as hint_renderer.appendRoundedRectPath, kept

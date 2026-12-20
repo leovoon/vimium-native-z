@@ -165,7 +165,11 @@ pub const GlyphAtlas = struct {
         if (image == null) {
             return error.ImageFailed;
         }
-        atlas.image = image;
+        // The overlay's canvas layer is geometry-flipped (top-left origin), and
+        // that flips every descendant's contents vertically. Pre-flip the
+        // atlas so glyphs display upright. Ownership of `image` moves into
+        // flipImageVertically (released there or on success).
+        atlas.image = flipImageVertically(image);
         return atlas;
     }
 
@@ -176,6 +180,57 @@ pub const GlyphAtlas = struct {
         self.* = .{};
     }
 };
+
+// Returns a vertically mirrored copy of `image` (rows reversed) and releases
+// the input on success. Used to compensate for the flipped canvas layer, whose
+// coordinate system also flips the contents of descendant layers. On any
+// failure the input is returned unchanged.
+pub fn flipImageVertically(image: c.CGImageRef) c.CGImageRef {
+    if (image == null) {
+        return null;
+    }
+    const width = c.CGImageGetWidth(image);
+    const height = c.CGImageGetHeight(image);
+    if (width == 0 or height == 0) {
+        return image;
+    }
+    const color_space = c.CGColorSpaceCreateDeviceRGB();
+    if (color_space == null) {
+        return image;
+    }
+    defer c.CGColorSpaceRelease(color_space);
+    const bytes_per_row = width * 4;
+    const pixels = std.heap.page_allocator.alloc(u8, bytes_per_row * height) catch return image;
+    defer std.heap.page_allocator.free(pixels);
+    @memset(pixels, 0);
+    const context = c.CGBitmapContextCreate(
+        pixels.ptr,
+        width,
+        height,
+        8,
+        bytes_per_row,
+        color_space,
+        0x0001,
+    );
+    if (context == null) {
+        return image;
+    }
+    defer c.CGContextRelease(context);
+    // Flip the drawing space so the source's rows land reversed: that is the
+    // vertical mirror we need (verified against a two-row probe image).
+    c.CGContextTranslateCTM(context, 0, @floatFromInt(height));
+    c.CGContextScaleCTM(context, 1, -1);
+    c.CGContextDrawImage(context, .{
+        .origin = .{ .x = 0, .y = 0 },
+        .size = .{ .width = @floatFromInt(width), .height = @floatFromInt(height) },
+    }, image);
+    const flipped = c.CGBitmapContextCreateImage(context);
+    if (flipped == null) {
+        return image;
+    }
+    c.CGImageRelease(image);
+    return flipped;
+}
 
 fn createFont(font_family: ?[]const u8, font_size_pt: f64) !c.CTFontRef {
     var font: c.CTFontRef = null;

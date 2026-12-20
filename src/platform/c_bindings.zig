@@ -324,6 +324,8 @@ pub extern "c" fn CGBitmapContextGetWidth(context: CGContextRef) usize;
 pub extern "c" fn CGBitmapContextGetHeight(context: CGContextRef) usize;
 pub extern "c" fn CGContextRelease(context: CGContextRef) void;
 pub extern "c" fn CGImageRelease(image: CGImageRef) void;
+pub extern "c" fn CGImageGetWidth(image: CGImageRef) usize;
+pub extern "c" fn CGImageGetHeight(image: CGImageRef) usize;
 pub extern "c" fn CGContextDrawImage(context: CGContextRef, rect: CGRect, image: CGImageRef) void;
 pub extern "c" fn CGContextClearRect(context: CGContextRef, rect: CGRect) void;
 pub extern "c" fn CGContextFillRect(context: CGContextRef, rect: CGRect) void;
