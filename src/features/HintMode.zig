@@ -68,6 +68,10 @@ pub const HintMode = struct {
     search_selected_index: i32 = -1,
     hints: BoundedList(HintElement, constants.hint_count_max) = .{},
     labels: BoundedList(HintLabels.HintLabel, constants.hint_count_max) = .{},
+    // Vector renderer: one shared glyph atlas plus per-hint CALayers. The
+    // full-screen bitmap canvas is only a fallback when layer setup fails.
+    layer_scene: render.hint_layers.HintLayerScene = .{},
+    layers_attached: bool = false,
     active_generation_id: u64 = 0,
     cancel_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     needs_redraw: bool = false,
@@ -139,6 +143,7 @@ pub const HintMode = struct {
 
     pub fn start(self: *HintMode, event: KeyMapping.KeyEvent, frontmost_window: ?AXNode) void {
         _ = frontmost_window;
+        self.detachLayers();
         self.releaseHints();
         self.resetSessionResources();
         self.copy_mode = self.deps.config.key_bindings.show_copy_hints.matches(event);
@@ -256,6 +261,7 @@ pub const HintMode = struct {
     pub fn abort(self: *HintMode) void {
         self.cancel_requested.store(true, .release);
         self.deps.hints_window.hide();
+        self.detachLayers();
         self.sub_mode = .inactive;
         self.releaseHints();
         self.labels.clear();
@@ -464,14 +470,45 @@ pub const HintMode = struct {
         }
     }
 
+    fn detachLayers(self: *HintMode) void {
+        self.layers_attached = false;
+        self.layer_scene.detach();
+    }
+
     pub fn draw(self: *HintMode) void {
         if (!self.needs_redraw) {
             return;
         }
         self.needs_redraw = false;
-        const canvas = self.deps.canvas;
-        canvas.clear();
         const search = self.search_query.constSlice();
+        if (self.layers_attached) {
+            // Hot path: only flip hidden/opacity/zPosition on existing layers.
+            self.layer_scene.updateVisibilityAndZOrder(.{
+                .search_query = search,
+                .is_search_mode = self.sub_mode == .search,
+                .z_index_inverted = self.z_index_inverted,
+                .selected_index = self.search_selected_index,
+            });
+            diagLog("draw hints={d} layers=update", .{self.hints.count});
+            return;
+        }
+
+        const canvas_width_pt = self.deps.window_frame_ax.size.width;
+        const canvas_height_pt = self.deps.window_frame_ax.size.height;
+        if (self.attachLayers(canvas_width_pt, canvas_height_pt)) {
+            diagLog("draw hints={d} layers=attach", .{self.hints.count});
+            return;
+        }
+
+        // Fallback: rasterize into the overlay canvas.
+        const canvas = self.deps.canvas;
+        canvas.resizeIfNeeded(
+            std.heap.page_allocator,
+            canvas_width_pt,
+            canvas_height_pt,
+            self.deps.hints_window.backing_scale,
+        ) catch return;
+        canvas.clear();
         render.hint_renderer.renderHints(canvas, .{
             .hints = self.hints.constSlice(),
             .labels = self.labels.constSlice(),
@@ -503,6 +540,34 @@ pub const HintMode = struct {
             canvas.height_pixels,
             image_nonnull,
         });
+    }
+
+    fn attachLayers(self: *HintMode, canvas_width_pt: f64, canvas_height_pt: f64) bool {
+        if (canvas_width_pt <= 0 or canvas_height_pt <= 0) {
+            return false;
+        }
+        self.layer_scene.attach(
+            self.deps.hints_window.rootLayer(),
+            self.traversal_arena.allocator(),
+            .{
+                .hints = self.hints.constSlice(),
+                .labels = self.labels.constSlice(),
+                .window_frame_ax = self.deps.window_frame_ax,
+                .canvas_width_pt = canvas_width_pt,
+                .canvas_height_pt = canvas_height_pt,
+                .font_family = self.deps.config.fontFamilySlice(),
+                .font_size_pt = self.deps.config.hint_font_size_points,
+                .letter_spacing_pt = self.deps.config.letter_spacing_points,
+                .triangle_height_pt = self.deps.config.hint_triangle_height_points,
+                .background = self.deps.config.hint_background_color,
+                .foreground = self.deps.config.hint_foreground_color,
+                .border = self.deps.config.hint_border_color,
+                .show_borders = self.deps.config.hint_border_color.alpha > 0,
+                .backing_scale = self.deps.hints_window.backing_scale,
+            },
+        ) catch return false;
+        self.layers_attached = true;
+        return true;
     }
 
     fn updateSearchSelection(self: *HintMode) void {
