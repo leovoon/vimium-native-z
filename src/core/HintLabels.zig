@@ -24,6 +24,49 @@ pub const HintLabel = struct {
     }
 };
 
+// Returns the label at `index` in the prefix-free sequence of `total_count`
+// labels over `alphabet`, using the same closed-form BFS indexing as
+// `generateLabels`. O(1) and allocation-free.
+//
+// Returns an empty label (`count == 0`) when the label would not fit in
+// `constants.hint_label_bytes_max` bytes; `generateLabels` stops there.
+pub fn labelAt(alphabet: []const u8, total_count: u32, index: u32) HintLabel {
+    std.debug.assert(alphabet.len >= 2);
+    std.debug.assert(index < total_count);
+
+    // The frontier after `E` expansions is exactly BFS nodes E, E+1, ...; the
+    // parent of node i >= k is floor(i / k) - 1, and node i's character is
+    // alphabet[i % k].
+    const alphabet_len: u64 = alphabet.len;
+    const requested: u64 = total_count;
+    const expansion_count: u64 = if (requested <= alphabet_len)
+        0
+    else
+        (requested - alphabet_len + (alphabet_len - 2)) / (alphabet_len - 1);
+
+    var bfs_index = expansion_count + @as(u64, index);
+    var reversed: [constants.hint_label_bytes_max]u8 = undefined;
+    var len: usize = 0;
+    while (true) {
+        if (len >= reversed.len) {
+            return HintLabel{};
+        }
+        reversed[len] = alphabet[@intCast(bfs_index % alphabet_len)];
+        len += 1;
+        if (bfs_index < alphabet_len) {
+            break;
+        }
+        bfs_index = bfs_index / alphabet_len - 1;
+    }
+
+    var label = HintLabel{ .count = @intCast(len) };
+    var index_out: usize = 0;
+    while (index_out < len) : (index_out += 1) {
+        label.bytes[index_out] = reversed[len - 1 - index_out];
+    }
+    return label;
+}
+
 // Generates prefix-free hint labels for `requested_count` items following the
 // plan's tree-expansion algorithm:
 //
@@ -52,45 +95,13 @@ pub fn generateLabels(options: struct {
         return 0;
     }
 
-    // Closed-form BFS indexing, zero allocations. The frontier after `E`
-    // expansions is exactly BFS nodes E, E+1, ...; the parent of node i >= k
-    // is floor(i / k) - 1, and node i's character is alphabet[i % k].
-    const alphabet_len: u64 = options.alphabet.len;
-    const requested: u64 = options.requested_count;
-    const expansion_count: u64 = if (requested <= alphabet_len)
-        0
-    else
-        (requested - alphabet_len + (alphabet_len - 2)) / (alphabet_len - 1);
-
     var produced: u32 = 0;
-    var out_index: u64 = 0;
-    while (out_index < requested) : (out_index += 1) {
-        var bfs_index = expansion_count + out_index;
-        var reversed: [constants.hint_label_bytes_max]u8 = undefined;
-        var len: usize = 0;
-        var too_long = false;
-        while (true) {
-            if (len >= reversed.len) {
-                too_long = true;
-                break;
-            }
-            reversed[len] = options.alphabet[@intCast(bfs_index % alphabet_len)];
-            len += 1;
-            if (bfs_index < alphabet_len) {
-                break;
-            }
-            bfs_index = bfs_index / alphabet_len - 1;
-        }
-        if (too_long) {
+    while (produced < options.requested_count) : (produced += 1) {
+        const label = labelAt(options.alphabet, options.requested_count, produced);
+        if (label.count == 0) {
             break;
         }
-        var label = HintLabel{ .count = @intCast(len) };
-        var index: usize = 0;
-        while (index < len) : (index += 1) {
-            label.bytes[index] = reversed[len - 1 - index];
-        }
-        options.output[out_index] = label;
-        produced += 1;
+        options.output[produced] = label;
     }
     return produced;
 }

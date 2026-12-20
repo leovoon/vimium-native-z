@@ -1,6 +1,7 @@
 const std = @import("std");
 const core = @import("core");
 const generateLabels = core.HintLabels.generateLabels;
+const labelAt = core.HintLabels.labelAt;
 const HintLabel = core.HintLabels.HintLabel;
 
 pub fn run() !void {
@@ -10,10 +11,52 @@ pub fn run() !void {
     try testGridSizedCounts();
     try testPrefixFreeForAllCounts();
     try testTenThousandLabels();
+    try testLabelAtMatchesGenerateLabels();
+    try testLabelAtUnique();
     try testErrors();
 }
 
 const alphabet = "jklhgasdfweruio";
+
+const label_at_counts = [_]u32{ 1, 15, 16, 225, 1296, 2500 };
+const label_at_alphabets = [_][]const u8{ alphabet, "ab" };
+
+fn testLabelAtMatchesGenerateLabels() !void {
+    for (label_at_alphabets) |chars| {
+        for (label_at_counts) |requested| {
+            var output: [2500]HintLabel = undefined;
+            const count = try generateLabels(.{
+                .alphabet = chars,
+                .requested_count = requested,
+                .output = output[0..requested],
+            });
+            // A 2-character alphabet runs out of 8-byte labels at large
+            // counts; generateLabels stops there, so compare what it emitted.
+            for (output[0..count], 0..) |expected, i| {
+                const actual = labelAt(chars, requested, @intCast(i));
+                try std.testing.expectEqual(expected.count, actual.count);
+                try std.testing.expectEqualStrings(expected.slice(), actual.slice());
+            }
+        }
+    }
+}
+
+fn testLabelAtUnique() !void {
+    for (label_at_alphabets) |chars| {
+        for (label_at_counts) |requested| {
+            var labels: [2500]HintLabel = undefined;
+            var count: usize = 0;
+            while (count < requested) : (count += 1) {
+                labels[count] = labelAt(chars, requested, @intCast(count));
+                // Empty means the label no longer fits the fixed buffer.
+                if (labels[count].count == 0) {
+                    break;
+                }
+            }
+            try expectUniqueAndPrefixFree(labels[0..count]);
+        }
+    }
+}
 
 fn testSingleCharLabels() !void {
     var output: [1]HintLabel = undefined;
