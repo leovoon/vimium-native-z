@@ -68,6 +68,7 @@ pub fn run(init_args: []const []const u8) !Action {
     const command = init_args[0];
     if (std.mem.eql(u8, command, "kill")) {
         const resolved = try resolveSelfPath();
+        defer if (resolved) |self_path| std.heap.page_allocator.free(self_path);
         if (resolved) |self_path| {
             if (!process_utils.killRunningInstances(self_path)) {
                 system_io.printStdout("Didn't find any daemons\n", .{});
@@ -100,10 +101,12 @@ pub fn run(init_args: []const []const u8) !Action {
     }
     if (std.mem.eql(u8, command, "daemon")) {
         const resolved = try resolveSelfPath();
+        defer if (resolved) |self_path| std.heap.page_allocator.free(self_path);
         if (resolved) |self_path| {
             _ = process_utils.killRunningInstances(self_path);
         }
         const self_path = (try resolveSelfPath()) orelse return .exit_failure;
+        defer std.heap.page_allocator.free(self_path);
         const child_pid = try process_utils.daemonizeSelf(&[_][]const u8{self_path});
         system_io.printStdout("Started in daemon mode, PID: {d}\n", .{child_pid});
         return .exit_success;
