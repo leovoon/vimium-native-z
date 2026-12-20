@@ -63,7 +63,6 @@ pub const GridMode = struct {
     sub_mode: GridSubMode = .inactive,
     search_query: BoundedList(u8, constants.hint_label_bytes_max) = .{},
     count_digits: BoundedList(u8, constants.count_prefix_digits_max) = .{},
-    labels: BoundedList(HintLabels.HintLabel, constants.grid_cell_count_max) = .{},
     cursor_position: geometry.AXPoint = .{ .x = 0, .y = 0 },
     focused_rect: ?geometry.AXRect = null,
     is_dragging: bool = false,
@@ -96,7 +95,6 @@ pub const GridMode = struct {
         self.sub_mode = .grid_select;
         self.search_query.clear();
         self.needs_grid_redraw = true;
-        self.buildLabels();
         self.deps.input_source.selectAbcLayout(self.deps.config.abcLayoutSlice());
         // Draw before ordering the window front so the first visible frame is
         // already correct (no stale flash).
@@ -287,13 +285,17 @@ pub const GridMode = struct {
         @memcpy(candidate_buffer[0..self.search_query.count], self.search_query.constSlice());
         @memcpy(candidate_buffer[self.search_query.count..candidate_len], typed[0 .. candidate_len - self.search_query.count]);
 
+        const total_cells = self.deps.config.grid.rows * self.deps.config.grid.cols;
+        const alphabet = self.deps.config.hintCharsSlice();
         var matched_count: u32 = 0;
         var exact_index: i32 = -1;
-        for (self.labels.constSlice(), 0..) |label, index| {
+        var cell_index: u32 = 0;
+        while (cell_index < total_cells) : (cell_index += 1) {
+            const label = HintLabels.labelAt(alphabet, total_cells, cell_index);
             if (label.startsWith(candidate_buffer[0..candidate_len])) {
                 matched_count += 1;
                 if (label.eql(candidate_buffer[0..candidate_len])) {
-                    exact_index = @intCast(index);
+                    exact_index = @intCast(cell_index);
                 }
             }
         }
@@ -328,17 +330,6 @@ pub const GridMode = struct {
             self.deps.mouse_window.show();
         }
         return true;
-    }
-
-    fn buildLabels(self: *GridMode) void {
-        const requested = self.deps.config.grid.rows * self.deps.config.grid.cols;
-        self.labels.clear();
-        const count = HintLabels.generateLabels(.{
-            .alphabet = self.deps.config.hintCharsSlice(),
-            .requested_count = requested,
-            .output = self.labels.items_buffer[0..self.labels.items_buffer.len],
-        }) catch 0;
-        self.labels.count = count;
     }
 
     fn currentMultiplier(self: *GridMode) i32 {
@@ -482,7 +473,7 @@ pub const GridMode = struct {
             .search_query = self.search_query.constSlice(),
             .canvas_width_pt = self.deps.canvas_width_pt,
             .canvas_height_pt = self.deps.canvas_height_pt,
-            .labels = self.labels.constSlice(),
+            .alphabet = self.deps.config.hintCharsSlice(),
         });
         const image = canvas.createCGImage();
         self.deps.grid_window.setLayerImage(image);

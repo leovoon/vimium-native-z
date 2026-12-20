@@ -2,7 +2,7 @@ const std = @import("std");
 const c = @import("../platform/c_imports.zig").c;
 const OverlayCanvas = @import("OverlayCanvas.zig").OverlayCanvas;
 const color = @import("../core/color.zig");
-const HintLabel = @import("../core/HintLabels.zig").HintLabel;
+const HintLabels = @import("../core/HintLabels.zig");
 const geometry = @import("../core/geometry.zig");
 
 // Draws the rows x cols grid overlay. Cells whose label does not start with
@@ -19,7 +19,7 @@ pub const GridRenderOptions = struct {
     search_query: []const u8,
     canvas_width_pt: f64,
     canvas_height_pt: f64,
-    labels: []const HintLabel,
+    alphabet: []const u8,
 };
 
 pub fn renderGrid(canvas: *OverlayCanvas, options: GridRenderOptions) void {
@@ -39,11 +39,13 @@ pub fn renderGrid(canvas: *OverlayCanvas, options: GridRenderOptions) void {
         options.rows,
         options.cols,
     ) catch std.math.maxInt(u32);
-    const label_count: u32 = @intCast(@min(options.labels.len, std.math.maxInt(u32)));
-    const cell_count = @min(requested_cells, label_count);
     var cell_index: u32 = 0;
-    while (cell_index < cell_count) : (cell_index += 1) {
-        const label = options.labels[cell_index];
+    while (cell_index < requested_cells) : (cell_index += 1) {
+        const label = HintLabels.labelAt(options.alphabet, requested_cells, cell_index);
+        // The alphabet can run out of distinct labels for very large grids.
+        if (label.count == 0) {
+            break;
+        }
         if (options.search_query.len > 0 and !label.startsWith(options.search_query)) {
             continue;
         }
