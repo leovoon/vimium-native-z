@@ -130,7 +130,12 @@ pub const HintLayerScene = struct {
             false,
             params.background,
         );
-        self.shadow_9slice_image = createShadowImage(params.backing_scale);
+        // One shadow child per hint would dominate layer memory on pages
+        // with thousands of hints; keep the 9-slice shadow for normal counts.
+        self.shadow_9slice_image = if (hint_count <= 1000)
+            createShadowImage(params.backing_scale)
+        else
+            null;
 
         self.handles = try arena.alloc(HintLayerHandle, hint_count);
         for (self.handles) |*handle| {
