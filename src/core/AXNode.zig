@@ -1,5 +1,6 @@
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const AXRole = @import("AXRole.zig").AXRole;
 
 // Zero-allocation fat-pointer vtable seam. `AXElement` traversal and
 // `MenuBarScanner` run identically against the real macOS `AXUIElement` nodes
@@ -19,6 +20,7 @@ pub const AXNode = struct {
     pub const VTable = struct {
         identity: *const fn (ptr: *anyopaque) u64,
         equals: *const fn (ptr: *anyopaque, other_ptr: *anyopaque) bool,
+        release: *const fn (ptr: *anyopaque) void,
         traversalAttributes: *const fn (
             ptr: *anyopaque,
             arena: std.mem.Allocator,
@@ -55,6 +57,13 @@ pub const AXNode = struct {
         return self.vtable.equals(self.ptr, other.ptr);
     }
 
+    /// Releases this owned node handle. Every AXNode handed out by the
+    /// traversal layer owns exactly one reference; callers must release it
+    /// unless ownership was transferred elsewhere.
+    pub fn release(self: AXNode) void {
+        self.vtable.release(self.ptr);
+    }
+
     pub fn traversalAttributes(self: AXNode, arena: std.mem.Allocator) AXTraversalAttributes {
         return self.vtable.traversalAttributes(self.ptr, arena);
     }
@@ -77,5 +86,15 @@ pub const AXNode = struct {
 
     pub fn performAction(self: AXNode, action_name: []const u8) bool {
         return self.vtable.performAction(self.ptr, action_name);
+    }
+
+    /// Converts a raw role string into an arena-friendly slice. Known roles
+    /// return their static enum literal (zero allocation); unknown roles are
+    /// copied into `arena`, or null when that allocation fails.
+    pub fn parseRoleText(text: []const u8, arena: std.mem.Allocator) ?[]const u8 {
+        if (AXRole.fromString(text)) |known_role| {
+            return known_role.toString();
+        }
+        return arena.dupe(u8, text) catch null;
     }
 };

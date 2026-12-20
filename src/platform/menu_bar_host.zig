@@ -29,7 +29,7 @@ fn chunkHitTest(context: *anyopaque, point: geometry.AXPoint, arena: std.mem.All
         point,
         constants.menu_bar_messaging_timeout_seconds,
     ) orelse return null;
-    const attrs = node.traversalAttributes(arena);
+    const attrs = ax_bridge.menuBarItemAttributes(node, arena);
     return .{ .raw_node = node, .attributes = attrs };
 }
 
@@ -75,8 +75,10 @@ pub fn scanMenuBar(
         return;
     }
     // Each worker owns a disjoint slice, so its FixedBufferAllocator cannot
-    // race. Slices live in the caller's arena until traversal completes.
-    const chunk_buffer_bytes: usize = 64 * 1024;
+    // race. Slices live in the caller's arena until traversal completes. A
+    // menu-bar hit test only fetches role/position/size, so 4 KiB per worker
+    // is plenty.
+    const chunk_buffer_bytes: usize = 4 * 1024;
     const chunk_buffers = arena.alloc([]u8, constants.menu_bar_chunk_count) catch return;
     for (chunk_buffers) |*buffer| {
         buffer.* = arena.alloc(u8, chunk_buffer_bytes) catch return;
@@ -101,7 +103,11 @@ pub fn scanMenuBar(
     }
 
     for (0..constants.menu_bar_chunk_count) |chunk_index| {
-        threads[chunk_index] = std.Thread.spawn(.{}, runChunkWorker, .{&contexts[chunk_index]}) catch null;
+        threads[chunk_index] = std.Thread.spawn(
+            .{ .stack_size = 256 * 1024 },
+            runChunkWorker,
+            .{&contexts[chunk_index]},
+        ) catch null;
     }
     for (0..constants.menu_bar_chunk_count) |chunk_index| {
         if (threads[chunk_index]) |thread| {
@@ -109,9 +115,17 @@ pub fn scanMenuBar(
         }
     }
 
+    var combined_full = false;
     for (0..constants.menu_bar_chunk_count) |chunk_index| {
         for (chunks[chunk_index].constSlice()) |item| {
-            combined.append(item) catch break;
+            if (combined_full) {
+                item.raw_node.release();
+                continue;
+            }
+            combined.append(item) catch {
+                item.raw_node.release();
+                combined_full = true;
+            };
         }
     }
     deduplicateMenuBarItems(combined);
@@ -133,6 +147,8 @@ fn deduplicateMenuBarItems(items: *BoundedList(MenuBarItem, constants.menu_bar_i
         if (!duplicate) {
             items.items_buffer[write_index] = candidate;
             write_index += 1;
+        } else {
+            candidate.raw_node.release();
         }
     }
     items.count = write_index;
