@@ -58,6 +58,14 @@ pub const HintUpdateParams = struct {
     selected_index: i32,
 };
 
+pub const SearchBarParams = struct {
+    visible: bool,
+    query: []const u8,
+    letter_spacing_pt: f64,
+    font_size_pt: f64,
+    canvas_width_pt: f64,
+};
+
 pub const HintLayerScene = struct {
     atlas: GlyphAtlas = .{},
     triangle_up_image: c.CGImageRef = null,
@@ -73,6 +81,8 @@ pub const HintLayerScene = struct {
     // allocation-free update path. They must outlive the scene.
     hints: []const HintElement = &.{},
     labels: []const HintLabel = &.{},
+    // Search bar container, owned by the root layer while attached.
+    search_bar_layer: objc.Id = null,
 
     pub fn attach(
         self: *HintLayerScene,
@@ -355,7 +365,99 @@ pub const HintLayerScene = struct {
         }
     }
 
+    // Rebuilds the small search pill ("/ query") above the hints. Keystrokes
+    // are rare, so a handful of glyph layers are recreated per update and the
+    // previous ones are released by setSublayers: nil.
+    pub fn updateSearchBar(self: *HintLayerScene, root_layer: objc.Id, params: SearchBarParams) void {
+        if (root_layer == null) {
+            return;
+        }
+        if (self.search_bar_layer == null) {
+            const container = createLayer();
+            if (container == null) {
+                return;
+            }
+            // Full-canvas container: children keep absolute canvas coords.
+            objc.sendVoid1Rect(container, objc.sel("setFrame:"), .{
+                .origin = .{ .x = 0, .y = 0 },
+                .size = .{ .width = params.canvas_width_pt, .height = params.font_size_pt * 4.0 },
+            });
+            objc.sendVoid1F64(container, objc.sel("setZPosition:"), 1000.0);
+            addSublayer(root_layer, container);
+            self.search_bar_layer = container;
+        }
+
+        objc.beginTransactionDisableActions();
+        defer objc.commitAndFlushTransaction();
+
+        objc.sendVoid1Id(self.search_bar_layer, objc.sel("setSublayers:"), null);
+        if (!params.visible) {
+            objc.sendVoid1Bool(self.search_bar_layer, objc.sel("setHidden:"), true);
+            return;
+        }
+        objc.sendVoid1Bool(self.search_bar_layer, objc.sel("setHidden:"), false);
+
+        var text_buffer: [300]u8 = undefined;
+        const text = std.fmt.bufPrint(&text_buffer, "/ {s}", .{params.query}) catch return;
+        const text_width = textRunWidth(text, &self.atlas, params.letter_spacing_pt);
+        const padding_x = 8.0;
+        const bar_width = text_width + padding_x * 2;
+        const bar_height = params.font_size_pt + 8.0;
+        var bar_x = (params.canvas_width_pt - bar_width) / 2;
+        if (bar_x < 0) {
+            bar_x = 0;
+        }
+        const bar_y = 8.0;
+
+        const background = createLayer();
+        if (background != null) {
+            objc.sendVoid1Rect(background, objc.sel("setFrame:"), .{
+                .origin = .{ .x = bar_x, .y = bar_y },
+                .size = .{ .width = bar_width, .height = bar_height },
+            });
+            objc.sendVoid1F64(background, objc.sel("setCornerRadius:"), 4.0);
+            objc.sendVoid1Id(background, objc.sel("setBackgroundColor:"), self.bg_color);
+            addSublayer(self.search_bar_layer, background);
+        }
+
+        if (self.atlas.image == null) {
+            return;
+        }
+        const text_x = bar_x + padding_x;
+        const text_y = bar_y + 4.0;
+        var cursor_pt: f64 = 0;
+        var glyph_count: usize = 0;
+        for (text) |byte| {
+            if (byte >= 128) {
+                continue;
+            }
+            const entry = self.atlas.entries[std.ascii.toUpper(byte)];
+            if (!entry.present) {
+                continue;
+            }
+            const glyph_layer = createLayer();
+            if (glyph_layer != null) {
+                objc.sendVoid1Rect(glyph_layer, objc.sel("setFrame:"), .{
+                    .origin = .{ .x = text_x + cursor_pt - 1.0, .y = text_y - 1.0 },
+                    .size = .{ .width = entry.cell_width_pt, .height = self.atlas.cell_height_pt },
+                });
+                objc.sendVoid1Id(glyph_layer, objc.sel("setContents:"), self.atlas.image);
+                objc.sendVoid1Rect(glyph_layer, objc.sel("setContentsRect:"), .{
+                    .origin = .{ .x = entry.u_x, .y = 0 },
+                    .size = .{ .width = entry.u_width, .height = 1 },
+                });
+                addSublayer(self.search_bar_layer, glyph_layer);
+            }
+            if (glyph_count > 0) {
+                cursor_pt += params.letter_spacing_pt;
+            }
+            cursor_pt += entry.advance_pt;
+            glyph_count += 1;
+        }
+    }
+
     pub fn detach(self: *HintLayerScene) void {
+        self.search_bar_layer = null;
         self.atlas.deinit();
         releaseImage(&self.triangle_up_image);
         releaseImage(&self.triangle_down_image);

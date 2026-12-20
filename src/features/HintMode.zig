@@ -481,6 +481,8 @@ pub const HintMode = struct {
         }
         self.needs_redraw = false;
         const search = self.search_query.constSlice();
+        const canvas_width_pt = self.deps.window_frame_ax.size.width;
+        const canvas_height_pt = self.deps.window_frame_ax.size.height;
         if (self.layers_attached) {
             // Hot path: only flip hidden/opacity/zPosition on existing layers.
             self.layer_scene.updateVisibilityAndZOrder(.{
@@ -489,13 +491,13 @@ pub const HintMode = struct {
                 .z_index_inverted = self.z_index_inverted,
                 .selected_index = self.search_selected_index,
             });
+            self.updateSearchBar(search, canvas_width_pt);
             diagLog("draw hints={d} layers=update", .{self.hints.count});
             return;
         }
 
-        const canvas_width_pt = self.deps.window_frame_ax.size.width;
-        const canvas_height_pt = self.deps.window_frame_ax.size.height;
         if (self.attachLayers(canvas_width_pt, canvas_height_pt)) {
+            self.updateSearchBar(search, canvas_width_pt);
             diagLog("draw hints={d} layers=attach", .{self.hints.count});
             return;
         }
@@ -539,6 +541,16 @@ pub const HintMode = struct {
             canvas.width_pixels,
             canvas.height_pixels,
             image_nonnull,
+        });
+    }
+
+    fn updateSearchBar(self: *HintMode, search: []const u8, canvas_width_pt: f64) void {
+        self.layer_scene.updateSearchBar(self.deps.hints_window.rootLayer(), .{
+            .visible = self.sub_mode == .search,
+            .query = search,
+            .letter_spacing_pt = self.deps.config.letter_spacing_points,
+            .font_size_pt = self.deps.config.hint_font_size_points,
+            .canvas_width_pt = canvas_width_pt,
         });
     }
 

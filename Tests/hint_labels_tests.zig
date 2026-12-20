@@ -13,6 +13,7 @@ pub fn run() !void {
     try testTenThousandLabels();
     try testLabelAtMatchesGenerateLabels();
     try testLabelAtUnique();
+    try testLabelAtAgainstNaiveBfs();
     try testErrors();
 }
 
@@ -35,6 +36,50 @@ fn testLabelAtMatchesGenerateLabels() !void {
             for (output[0..count], 0..) |expected, i| {
                 const actual = labelAt(chars, requested, @intCast(i));
                 try std.testing.expectEqual(expected.count, actual.count);
+                try std.testing.expectEqualStrings(expected.slice(), actual.slice());
+            }
+        }
+    }
+}
+
+// Independent reference: simulate the documented FIFO frontier expansion
+// literally instead of using the closed-form index math, so a mistake shared
+// by labelAt and generateLabels cannot hide.
+fn naiveFrontier(alphabet_chars: []const u8, requested: u32, out: []HintLabel) struct { start: usize, count: usize } {
+    var count: usize = 0;
+    for (alphabet_chars) |ch| {
+        if (count >= out.len) break;
+        out[count] = .{ .count = 1 };
+        out[count].bytes[0] = ch;
+        count += 1;
+    }
+    var start: usize = 0;
+    while (count - start < requested and count + alphabet_chars.len <= out.len) {
+        const parent = out[start];
+        start += 1;
+        if (parent.count >= (HintLabel{}).bytes.len) break;
+        for (alphabet_chars) |ch| {
+            out[count] = parent;
+            out[count].bytes[parent.count] = ch;
+            out[count].count = parent.count + 1;
+            count += 1;
+        }
+    }
+    return .{ .start = start, .count = count };
+}
+
+fn testLabelAtAgainstNaiveBfs() !void {
+    for (label_at_alphabets) |chars| {
+        for (label_at_counts) |requested| {
+            var reference: [16384]HintLabel = undefined;
+            const frontier = naiveFrontier(chars, requested, &reference);
+            // The closed form is only meaningful while the alphabet can still
+            // represent `requested` distinct labels (2 chars top out at 510).
+            if (frontier.count - frontier.start < requested) continue;
+            var i: usize = 0;
+            while (i < requested) : (i += 1) {
+                const expected = reference[frontier.start + i];
+                const actual = labelAt(chars, requested, @intCast(i));
                 try std.testing.expectEqualStrings(expected.slice(), actual.slice());
             }
         }

@@ -20,6 +20,10 @@ pub const MainScreenMetrics = struct {
 pub const OverlayWindow = struct {
     window: objc.Id = null,
     layer: objc.Id = null,
+    // Child of `layer` with a flipped (top-left origin) coordinate system.
+    // AppKit ignores geometryFlipped on the view's root layer, so every
+    // canvas-space sublayer hangs off this one instead.
+    canvas_layer: objc.Id = null,
     backing_scale: f64 = 2.0,
 
     pub fn createFrame(frame_cocoa: c.CGRect, backing_scale: f64) OverlayWindow {
@@ -63,12 +67,32 @@ pub const OverlayWindow = struct {
         const layer = objc.sendId0(objc.sendId0(layer_class, objc.sel("alloc")), objc.sel("init"));
         std.debug.assert(layer != null);
         objc.sendVoid1F64(layer, objc.sel("setContentsScale:"), backing_scale);
-        // Top-left origin for sublayer frames/positions, matching CanvasRect.
-        objc.sendVoid1Bool(layer, objc.sel("setGeometryFlipped:"), true);
         objc.sendVoid1Bool(layer, objc.sel("setMasksToBounds:"), true);
+
+        // Dedicated canvas layer: flipped so sublayer frames/positions use
+        // the top-left origin of CanvasRect/CanvasPoint.
+        const canvas_class = objc.getClass("CALayer");
+        const canvas_layer = objc.sendId0(objc.sendId0(canvas_class, objc.sel("alloc")), objc.sel("init"));
+        std.debug.assert(canvas_layer != null);
+        objc.sendVoid1Rect(canvas_layer, objc.sel("setFrame:"), .{
+            .origin = .{ .x = 0, .y = 0 },
+            .size = .{ .width = frame_cocoa.size.width, .height = frame_cocoa.size.height },
+        });
+        objc.sendVoid1Bool(canvas_layer, objc.sel("setGeometryFlipped:"), true);
+        objc.sendVoid1Bool(canvas_layer, objc.sel("setMasksToBounds:"), true);
+        objc.sendVoid1F64(canvas_layer, objc.sel("setContentsScale:"), backing_scale);
+        objc.sendVoid1Id(layer, objc.sel("addSublayer:"), canvas_layer);
+        // The root layer now owns the canvas layer; keep only a borrowed pointer.
+        objc.sendVoid0(canvas_layer, objc.sel("release"));
+
         objc.sendVoid1Id(content_view, objc.sel("setLayer:"), layer);
         objc.sendVoid1Bool(content_view, objc.sel("setWantsLayer:"), true);
-        return .{ .window = created, .layer = layer, .backing_scale = backing_scale };
+        return .{
+            .window = created,
+            .layer = layer,
+            .canvas_layer = canvas_layer,
+            .backing_scale = backing_scale,
+        };
     }
 
     pub fn show(self: *OverlayWindow) void {
@@ -94,6 +118,13 @@ pub const OverlayWindow = struct {
         if (self.layer != null) {
             objc.sendVoid1F64(self.layer, objc.sel("setContentsScale:"), backing_scale);
         }
+        if (self.canvas_layer != null) {
+            objc.sendVoid1F64(self.canvas_layer, objc.sel("setContentsScale:"), backing_scale);
+            objc.sendVoid1Rect(self.canvas_layer, objc.sel("setFrame:"), .{
+                .origin = .{ .x = 0, .y = 0 },
+                .size = .{ .width = frame_cocoa.size.width, .height = frame_cocoa.size.height },
+            });
+        }
     }
 
     // Re-queries the main screen and keeps the window/layer in sync with it.
@@ -109,25 +140,37 @@ pub const OverlayWindow = struct {
         if (self.layer != null) {
             objc.sendVoid1F64(self.layer, objc.sel("setContentsScale:"), metrics.backing_scale);
         }
+        if (self.canvas_layer != null) {
+            objc.sendVoid1F64(self.canvas_layer, objc.sel("setContentsScale:"), metrics.backing_scale);
+            objc.sendVoid1Rect(self.canvas_layer, objc.sel("setFrame:"), .{
+                .origin = .{ .x = 0, .y = 0 },
+                .size = .{
+                    .width = metrics.main_frame_cocoa.size.width,
+                    .height = metrics.main_frame_cocoa.size.height,
+                },
+            });
+        }
         return metrics;
     }
 
+    // The flipped canvas layer: top-left origin, y down.
     pub fn rootLayer(self: *const OverlayWindow) objc.Id {
-        return self.layer;
+        return if (self.canvas_layer != null) self.canvas_layer else self.layer;
     }
 
     // Drop the rasterized backing image and any sublayers so a hidden window
     // does not keep its backing store alive in WindowServer.
     pub fn clearLayer(self: *OverlayWindow) void {
-        if (self.layer == null) {
+        const target = self.rootLayer();
+        if (target == null) {
             return;
         }
         const pool = objc.autoreleasePoolPush();
         defer objc.autoreleasePoolPop(pool);
         objc.beginTransactionDisableActions();
         defer objc.commitAndFlushTransaction();
-        objc.sendVoid1Id(self.layer, objc.sel("setContents:"), null);
-        objc.sendVoid1Id(self.layer, objc.sel("setSublayers:"), null);
+        objc.sendVoid1Id(target, objc.sel("setContents:"), null);
+        objc.sendVoid1Id(target, objc.sel("setSublayers:"), null);
     }
 
     pub fn hide(self: *OverlayWindow) void {
@@ -139,12 +182,13 @@ pub const OverlayWindow = struct {
     }
 
     pub fn setLayerImage(self: *OverlayWindow, image: c.CGImageRef) void {
-        if (self.layer == null) {
+        const target = self.rootLayer();
+        if (target == null) {
             return;
         }
         objc.beginTransactionDisableActions();
         defer objc.commitAndFlushTransaction();
-        objc.sendVoid1Id(self.layer, objc.sel("setContents:"), image);
+        objc.sendVoid1Id(target, objc.sel("setContents:"), image);
     }
 };
 
