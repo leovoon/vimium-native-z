@@ -65,9 +65,9 @@ fn testDefaultsMatchReadme() !void {
     try std.testing.expectEqual(@as(i32, 100), config.scroll.vertical_page_pixels);
     try std.testing.expectEqual(@as(u32, 0), config.scroll.smooth_duration_ms);
     try std.testing.expectEqual(@as(i32, 5), config.cursor_step_pixels);
-    try std.testing.expectEqual(@as(u8, 230), config.hint_background_color.red);
-    try std.testing.expectEqual(@as(u8, 210), config.hint_background_color.green);
-    try std.testing.expectEqual(@as(u8, 120), config.hint_background_color.blue);
+    try std.testing.expectEqual(@as(u8, 201), config.hint_background_color.red);
+    try std.testing.expectEqual(@as(u8, 162), config.hint_background_color.green);
+    try std.testing.expectEqual(@as(u8, 39), config.hint_background_color.blue);
     try std.testing.expectEqual(@as(u8, 0), config.hint_foreground_color.red);
     try std.testing.expect(!config.hint_text_enabled);
     try std.testing.expect(config.hint_menu_bar_enabled);
@@ -84,7 +84,7 @@ fn testDefaultsMatchReadme() !void {
     try std.testing.expect(!config.has_explicit_hint_border);
     // hint_border defaults to 0.3 alpha of the background color.
     try std.testing.expectEqual(@as(u8, 77), config.hint_border_color.alpha);
-    try std.testing.expectEqual(@as(u8, 230), config.hint_border_color.red);
+    try std.testing.expectEqual(@as(u8, 201), config.hint_border_color.red);
 
     // All 27 keybinding defaults.
     var expected = [_]struct { key: []const u8, mapping: KeyMapping }{

@@ -798,7 +798,7 @@ const default_config_text =
     \\cursor_step=5
     \\
     \\# Colors used for hints
-    \\color_bg=#e6d278
+    \\color_bg=#c9a227
     \\color_fg=#000000
     \\
     \\# Chars that will be used when generating hints

@@ -115,7 +115,7 @@ fn testColorParse() !void {
     try std.testing.expectError(error.InvalidHexDigit, color.RGBA8Color.parseHex("#ff00zz"));
 
     const scaled = color.RGBA8Color.default_hint_background.withAlphaScale(0.3);
-    try std.testing.expectEqual(@as(u8, 230), scaled.red);
+    try std.testing.expectEqual(color.RGBA8Color.default_hint_background.red, scaled.red);
     try std.testing.expectEqual(@as(u8, 77), scaled.alpha);
 
     const components = color.RGBA8Color.black.toFloatComponents();

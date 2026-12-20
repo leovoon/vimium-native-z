@@ -8,7 +8,7 @@ pub const RGBA8Color = struct {
 
     pub const transparent = RGBA8Color{ .red = 0, .green = 0, .blue = 0, .alpha = 0 };
     pub const black = RGBA8Color{ .red = 0, .green = 0, .blue = 0, .alpha = 255 };
-    pub const default_hint_background = RGBA8Color{ .red = 230, .green = 210, .blue = 120, .alpha = 255 };
+    pub const default_hint_background = RGBA8Color{ .red = 201, .green = 162, .blue = 39, .alpha = 255 };
     pub const default_system_red = RGBA8Color{ .red = 255, .green = 59, .blue = 48, .alpha = 255 };
     pub const default_system_blue = RGBA8Color{ .red = 0, .green = 122, .blue = 255, .alpha = 255 };
 

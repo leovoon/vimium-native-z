@@ -63,6 +63,8 @@ pub const GridLayerScene = struct {
             params.alphabet,
             params.backing_scale,
         );
+        // Translucent so the page underneath stays visible; labels are child
+        // layers drawn above this fill, so contrast does not depend on it.
         self.bg_color = objc.createCGColor(params.background.withAlphaScale(0.55));
         self.border_color = objc.createCGColor(params.foreground);
 
@@ -102,7 +104,19 @@ pub const GridLayerScene = struct {
                 .origin = .{ .x = x, .y = y },
                 .size = .{ .width = cell_width, .height = cell_height },
             });
-            objc.sendVoid1Id(cell_layer, objc.sel("setBackgroundColor:"), self.bg_color);
+            // The fill is a child layer, not the cell's own background:
+            // CALayer composites an opaque backgroundColor above its
+            // sublayers, which hid every glyph. A child added first stays
+            // behind the glyph layers.
+            const fill_layer = createLayer();
+            if (fill_layer != null) {
+                objc.sendVoid1Rect(fill_layer, objc.sel("setFrame:"), .{
+                    .origin = .{ .x = 0, .y = 0 },
+                    .size = .{ .width = cell_width, .height = cell_height },
+                });
+                objc.sendVoid1Id(fill_layer, objc.sel("setBackgroundColor:"), self.bg_color);
+                addSublayer(cell_layer, fill_layer);
+            }
             objc.sendVoid1F64(cell_layer, objc.sel("setBorderWidth:"), 1.0);
             objc.sendVoid1Id(cell_layer, objc.sel("setBorderColor:"), self.border_color);
 
@@ -110,8 +124,10 @@ pub const GridLayerScene = struct {
             // sum of advances plus one letter spacing between glyphs.
             const label_text = label.slice();
             const text_width = textRunWidth(label_text, &self.atlas, params.letter_spacing_pt);
-            const text_x = x + (cell_width - text_width) / 2;
-            const text_y = y + (cell_height - params.font_size_pt) / 2 + 1.0;
+            // Relative to the cell layer, not the canvas: these glyph
+            // layers are children of `cell_layer`, which is already at (x, y).
+            const text_x = (cell_width - text_width) / 2;
+            const text_y = (cell_height - params.font_size_pt) / 2 + 1.0;
             if (self.atlas.image != null) {
                 var cursor_pt: f64 = 0;
                 for (label_text) |byte| {
